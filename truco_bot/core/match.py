@@ -3,7 +3,11 @@ from typing import Any
 
 from truco_bot.core.actions import Action
 from truco_bot.core.deck import deal
-from truco_bot.core.rules import calculate_envido, get_envido_cards
+from truco_bot.core.rules import (
+    calculate_envido,
+    calculate_falta_envido_points,
+    get_envido_cards,
+)
 from truco_bot.core.state import (
     GameState,
     create_initial_hand_state,
@@ -29,6 +33,7 @@ class TrucoMatch:
         self.state = MatchState(target_score=target_score)
         self.seed = seed
         self.current_hand: GameState | None = None
+        self._hand_envido_points: int = 0
         self.events: list[dict[str, Any]] = []
         self.reset(seed=seed)
 
@@ -49,6 +54,7 @@ class TrucoMatch:
         return self.state
 
     def _deal_hand(self) -> None:
+        self._hand_envido_points = 0
         hand_seed = None if self.seed is None else (self.seed + self.state.hand_index * 10007)
         hands, _ = deal(2, 3, seed=hand_seed)
         # ponytail: hand state scores strictly start at (0, 0)
@@ -91,6 +97,15 @@ class TrucoMatch:
             pts_mano = calculate_envido(dealt_hand(self.current_hand, mano))
             pts_pie = calculate_envido(dealt_hand(self.current_hand, pie))
             winner = 0 if self.current_hand.score_p0 > p0_before else 1
+            if Action.FALTA_ENVIDO in self.current_hand.envido_chain:
+                falta_pts = calculate_falta_envido_points(
+                    self.state.match_score_p0,
+                    self.state.match_score_p1,
+                    self.state.target_score,
+                    winner=winner,
+                )
+                delta_p0 = falta_pts if winner == 0 else 0
+                delta_p1 = falta_pts if winner == 1 else 0
             self.events.append(
                 {
                     "type": "envido_rollout",
@@ -103,6 +118,8 @@ class TrucoMatch:
                 }
             )
 
+        if delta_p0 > 0 or delta_p1 > 0:
+            self._hand_envido_points = delta_p0 + delta_p1
         if delta_p0 > 0:
             self.state.match_score_p0 += delta_p0
         if delta_p1 > 0:
@@ -219,7 +236,7 @@ class TrucoMatch:
                 if self.current_hand.score_p0 > 0
                 else (1 if self.current_hand.score_p1 > 0 else None)
             ),
-            "envido_points_won": max(self.current_hand.score_p0, self.current_hand.score_p1),
+            "envido_points_won": self._hand_envido_points,
         }
 
     @property

@@ -190,6 +190,14 @@ fn test_envido_calculation() {
 }
 
 #[test]
+fn test_envido_ignores_sentinel_bytes() {
+    assert_eq!(calculate_envido(&[255]), 0);
+    assert_eq!(calculate_envido(&[6, 5, 255]), 33);
+    assert_eq!(calculate_envido(&[6, 255, 255]), 7);
+    assert_eq!(calculate_envido(&[255, 255, 255]), 0);
+}
+
+#[test]
 fn test_envido_exhaustive_properties() {
     // Check all 9880 hands of 3 cards
     let mut count = 0;

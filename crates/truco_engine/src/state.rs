@@ -116,6 +116,26 @@ impl BitboardState {
         (self.score_p0, self.score_p1)
     }
 
+    #[inline(always)]
+    fn trick_turn_player(&self) -> u8 {
+        if self.trick_cards[0] != 255 && self.trick_cards[1] == 255 {
+            1 - self.trick_leader
+        } else {
+            self.trick_leader
+        }
+    }
+
+    #[inline]
+    fn dealt_hand(&self, player: usize) -> [u8; 3] {
+        let mut hand = self.hands[player];
+        if self.trick_cards[0] != 255 && player == self.trick_leader as usize {
+            if let Some(slot) = hand.iter_mut().find(|s| **s == 255) {
+                *slot = self.trick_cards[0];
+            }
+        }
+        hand
+    }
+
     pub fn legal_actions_mask(&self) -> u32 {
         if self.is_done() {
             return 0;
@@ -228,14 +248,10 @@ impl BitboardState {
             }
             next.flags &= !FLAG_PENDING_ENVIDO;
             next.flags |= FLAG_ENVIDO_RESOLVED;
-            next.active_player = if next.trick_cards[0] != 255 && next.trick_cards[1] == 255 {
-                other
-            } else {
-                next.trick_leader
-            };
+            next.active_player = next.trick_turn_player();
 
-            let e0 = calculate_envido(&next.hands[0]);
-            let e1 = calculate_envido(&next.hands[1]);
+            let e0 = calculate_envido(&next.dealt_hand(0));
+            let e1 = calculate_envido(&next.dealt_hand(1));
             let env_winner = if e0 > e1 {
                 0
             } else if e1 > e0 {
@@ -273,11 +289,7 @@ impl BitboardState {
             }
             next.flags &= !FLAG_PENDING_ENVIDO;
             next.flags |= FLAG_ENVIDO_RESOLVED;
-            next.active_player = if next.trick_cards[0] != 255 && next.trick_cards[1] == 255 {
-                other
-            } else {
-                next.trick_leader
-            };
+            next.active_player = next.trick_turn_player();
 
             let caller = other;
             let chain = &next.envido_chain[..next.envido_chain_len as usize];
@@ -324,11 +336,7 @@ impl BitboardState {
         if action == ACTION_QUIERO_TRUCO {
             next.flags &= !FLAG_PENDING_TRUCO;
             next.truco_level += 1;
-            next.active_player = if next.trick_cards[0] != 255 && next.trick_cards[1] == 255 {
-                other
-            } else {
-                next.trick_leader
-            };
+            next.active_player = next.trick_turn_player();
             return next;
         }
 
