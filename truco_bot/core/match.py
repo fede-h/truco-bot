@@ -236,11 +236,7 @@ class TrucoMatch:
                 if self.current_hand.score_p0 > 0
                 else (1 if self.current_hand.score_p1 > 0 else None)
             ),
-            "envido_points_won": (
-                self._hand_envido_points
-                if self._hand_envido_points > 0 and self.current_hand.envido_resolved
-                else max(self.current_hand.score_p0, self.current_hand.score_p1)
-            ),
+            "envido_points_won": self._hand_envido_points,
         }
 
     @property

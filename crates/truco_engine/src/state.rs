@@ -127,14 +127,11 @@ impl BitboardState {
 
     /// Reconstructs the player's 3-card dealt hand during Trick 1 (zero-allocation).
     #[inline]
-    pub fn dealt_hand(&self, player: usize) -> [u8; 3] {
+    fn dealt_hand(&self, player: usize) -> [u8; 3] {
         let mut hand = self.hands[player];
         if self.trick_cards[0] != 255 && player == self.trick_leader as usize {
-            for slot in &mut hand {
-                if *slot == 255 {
-                    *slot = self.trick_cards[0];
-                    break;
-                }
+            if let Some(slot) = hand.iter_mut().find(|s| **s == 255) {
+                *slot = self.trick_cards[0];
             }
         }
         hand
