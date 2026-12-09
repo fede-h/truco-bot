@@ -151,6 +151,29 @@ def test_state_transition_sequence_parity():
     assert native_state.active_player == py_state.active_player
 
 
+def test_pie_envido_after_mano_plays_card_parity():
+    """Verify native matches Python when Mano plays card 0 in Trick 1 and Pie calls Envido."""
+    # P0 (Mano): 7e (6), 6e (5), 1o (20) -> dealt Envido = 33
+    # P1 (Pie):  7b (16), 5b (14), 1c (30) -> dealt Envido = 32
+    h0_ids = [6, 5, 20]
+    h1_ids = [16, 14, 30]
+
+    for mano in (0, 1):
+        hands_ids = [h0_ids, h1_ids] if mano == 0 else [h1_ids, h0_ids]
+        native_state = native_engine.BitboardState(hands_ids, mano)
+        py_hands = [[_id_to_py_card(cid) for cid in h] for h in hands_ids]
+        py_state = create_initial_hand_state(py_hands, mano=mano)
+
+        for act in (Action.PLAY_CARD_0, Action.ENVIDO, Action.QUIERO_ENVIDO):
+            native_state = native_state.step(act.value)
+            py_state = py_step(py_state, act)
+            assert native_state.active_player == py_state.active_player
+            assert native_state.score == (py_state.score_p0, py_state.score_p1)
+
+        expected = (2, 0) if mano == 0 else (0, 2)
+        assert native_state.score == expected
+
+
 @pytest.mark.benchmark
 def test_native_state_transition_throughput():
     """Verify native engine can execute > 1,000,000 state transitions/sec."""

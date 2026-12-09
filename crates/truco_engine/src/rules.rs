@@ -7,7 +7,8 @@ pub fn calculate_envido(cards: &[u8]) -> u8 {
         return 0;
     }
     if cards.len() == 1 {
-        return CARD_ENVIDO[cards[0] as usize];
+        let c = cards[0];
+        return if c < 40 { CARD_ENVIDO[c as usize] } else { 0 };
     }
 
     // ponytail: stack-allocated suits buffer for 0..3 cards; zero heap allocation
@@ -16,6 +17,9 @@ pub fn calculate_envido(cards: &[u8]) -> u8 {
     let mut max_single = 0u8;
 
     for &c in cards {
+        if c >= 40 {
+            continue;
+        }
         let s = CARD_SUITS[c as usize] as usize;
         let e = CARD_ENVIDO[c as usize];
         if e > max_single {

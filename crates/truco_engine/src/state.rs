@@ -125,6 +125,21 @@ impl BitboardState {
         }
     }
 
+    /// Reconstructs the player's 3-card dealt hand during Trick 1 (zero-allocation).
+    #[inline]
+    pub fn dealt_hand(&self, player: usize) -> [u8; 3] {
+        let mut hand = self.hands[player];
+        if self.trick_cards[0] != 255 && player == self.trick_leader as usize {
+            for slot in &mut hand {
+                if *slot == 255 {
+                    *slot = self.trick_cards[0];
+                    break;
+                }
+            }
+        }
+        hand
+    }
+
     pub fn legal_actions_mask(&self) -> u32 {
         if self.is_done() {
             return 0;
@@ -239,8 +254,8 @@ impl BitboardState {
             next.flags |= FLAG_ENVIDO_RESOLVED;
             next.active_player = next.trick_turn_player();
 
-            let e0 = calculate_envido(&next.hands[0]);
-            let e1 = calculate_envido(&next.hands[1]);
+            let e0 = calculate_envido(&next.dealt_hand(0));
+            let e1 = calculate_envido(&next.dealt_hand(1));
             let env_winner = if e0 > e1 {
                 0
             } else if e1 > e0 {
