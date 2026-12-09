@@ -7,8 +7,12 @@
 - Full match playouts with existing agents (Random, Heuristic, Native CFR, Deep CFR)
 """
 
+import pytest
+
 from truco_bot.core.actions import Action
+from truco_bot.core.deck import ALL_CARDS
 from truco_bot.core.match import TrucoMatch
+from truco_bot.core.state import create_initial_hand_state
 from truco_bot.env.match_env import TrucoMatchEnv
 
 
@@ -203,3 +207,99 @@ class TestAgentMatchPlayouts:
 
         assert env.is_match_done is True
         assert max(env.match_score_p0, env.match_score_p1) >= 30
+
+
+class TestTrucoMatchFaltaEnvido:
+    """Ticket #21: Falta Envido in TrucoMatch must use live match scores
+    (malas vs buenas) while keeping GameState decoupled from match scores."""
+
+    @staticmethod
+    def _match_with_envido_winner(
+        target_score: int, score_p0: int, score_p1: int, envido_winner: int
+    ) -> TrucoMatch:
+        card_map = {(c.number, c.suit.name): c for c in ALL_CARDS}
+        strong_envido = [
+            card_map[(7, "ESPADAS")],
+            card_map[(6, "ESPADAS")],
+            card_map[(4, "COPAS")],
+        ]  # 33
+        weak_envido = [
+            card_map[(10, "OROS")],
+            card_map[(11, "OROS")],
+            card_map[(4, "BASTOS")],
+        ]  # 20
+        hands = [strong_envido, weak_envido] if envido_winner == 0 else [weak_envido, strong_envido]
+
+        match = TrucoMatch(target_score=target_score, seed=42)
+        match.state.match_score_p0 = score_p0
+        match.state.match_score_p1 = score_p1
+        match.current_hand = create_initial_hand_state(
+            hands=hands,
+            mano=0,
+            score_p0=0,
+            score_p1=0,
+            max_score=target_score,
+        )
+        return match
+
+    @pytest.mark.parametrize(
+        "target_score,score_p0,score_p1,winner,expected_pts,expected_scores,expected_done",
+        [
+            # 30-pt match, both in malas (< 15): awards target - winner_score
+            (30, 4, 8, 0, 26, (30, 8), True),
+            (30, 4, 8, 1, 22, (4, 30), True),
+            # 15-pt match, both in malas (< 7): awards target - winner_score
+            (15, 2, 5, 0, 13, (15, 5), True),
+            (15, 2, 5, 1, 10, (2, 15), True),
+            # 30-pt match, buenas (>= 15): awards target - max(scores)
+            (30, 18, 8, 1, 12, (18, 20), False),  # trailing winner does NOT end match
+            (30, 18, 8, 0, 12, (30, 8), True),  # leading winner ends match immediately
+            # 15-pt match, buenas (>= 7): awards target - max(scores)
+            (15, 8, 4, 1, 7, (8, 11), False),  # trailing winner does NOT end match
+            (15, 8, 4, 0, 7, (15, 4), True),  # leading winner ends match immediately
+        ],
+    )
+    def test_falta_envido_uses_live_match_scores(
+        self,
+        target_score: int,
+        score_p0: int,
+        score_p1: int,
+        winner: int,
+        expected_pts: int,
+        expected_scores: tuple[int, int],
+        expected_done: bool,
+    ):
+        match = self._match_with_envido_winner(target_score, score_p0, score_p1, winner)
+
+        match.step(Action.FALTA_ENVIDO)
+        state, hand_done = match.step(Action.QUIERO_ENVIDO)
+
+        assert (state.match_score_p0, state.match_score_p1) == expected_scores
+        assert state.is_match_done is expected_done
+        assert hand_done is expected_done
+        assert state.match_winner == (winner if expected_done else None)
+
+        rollout = next(e for e in match.events if e.get("type") == "envido_rollout")
+        assert rollout["winner"] == winner
+        assert rollout["points_awarded"] == expected_pts
+
+        view = match.get_view(0)
+        assert view["envido_winner"] == winner
+        assert view["envido_points_won"] == expected_pts
+
+    def test_chained_envido_then_falta_envido_in_buenas_continues_hand(self):
+        match = self._match_with_envido_winner(target_score=30, score_p0=20, score_p1=10, envido_winner=1)
+
+        match.step(Action.ENVIDO)
+        match.step(Action.FALTA_ENVIDO)
+        state, hand_done = match.step(Action.QUIERO_ENVIDO)
+
+        assert (state.match_score_p0, state.match_score_p1) == (20, 20)
+        assert state.is_match_done is False
+        assert hand_done is False
+
+        # Hand continues normally and Truco points are still added without double-counting Envido
+        match.step(Action.IR_AL_MAZO)  # P0 (mano) folds -> P1 gets 1 truco point
+        assert (match.state.match_score_p0, match.state.match_score_p1) == (20, 21)
+        assert match.state.is_match_done is False
+
