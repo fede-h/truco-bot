@@ -234,8 +234,6 @@ fn test_ir_al_mazo_immediate_surrender() {
 
 #[test]
 fn test_mid_trick_truco_reraise_restores_pie_turn() {
-    // Mano (0) leads Trick 1, Pie (1) calls TRUCO, Mano (0) raises RETRUCO,
-    // Pie (1) accepts QUIERO_TRUCO -> active_player must be Pie (1 = 1 - trick_leader).
     let hands = [[0, 6, 3], [10, 26, 13]];
     let s0 = BitboardState::new(hands, 0);
 
@@ -262,8 +260,6 @@ fn test_mid_trick_truco_reraise_restores_pie_turn() {
 
 #[test]
 fn test_mid_trick_envido_reraise_no_quiero_restores_pie_turn() {
-    // Mano (0) leads Trick 1, Pie (1) calls ENVIDO, Mano (0) raises REAL_ENVIDO,
-    // Pie (1) declines NO_QUIERO_ENVIDO -> active_player must be Pie (1 = 1 - trick_leader).
     let hands = [[6, 5, 3], [16, 14, 13]];
     let s0 = BitboardState::new(hands, 0);
 
@@ -282,21 +278,17 @@ fn test_mid_trick_envido_reraise_no_quiero_restores_pie_turn() {
 
 #[test]
 fn test_pie_envido_after_mano_plays_card_preserves_played_card_mano_0() {
-    // P0 (Mano): 7 Espadas (6), 6 Espadas (5), 1 Oros (20) -> dealt Envido = 33
-    //            (without 7 Espadas, remaining [6e, 1o] would only be 6!)
-    // P1 (Pie):  7 Bastos (16), 5 Bastos (14), 1 Copas (30) -> dealt Envido = 32
+    // P0 (Mano): 7e (6), 6e (5), 1o (20) -> 33 (without 7e: 6)
+    // P1 (Pie):  7b (16), 5b (14), 1c (30) -> 32
     let hands = [[6, 5, 20], [16, 14, 30]];
     let s0 = BitboardState::new(hands, 0);
 
-    // Mano plays 7 Espadas (card index 0) in Trick 1
     let s1 = s0.step(ACTION_PLAY_CARD_0);
     assert_eq!(s1.active_player(), 1);
 
-    // Pie calls Envido
     let s2 = s1.step(ACTION_ENVIDO);
     assert_eq!(s2.active_player(), 0);
 
-    // Mano accepts Envido -> must NOT panic on sentinel 255 and must count played 7 Espadas (33 > 32)
     let s3 = s2.step(ACTION_QUIERO_ENVIDO);
     assert!(s3.envido_resolved());
     assert_eq!(s3.score(), (2, 0), "Mano's 33 (with played 7e) must beat Pie's 32");
@@ -305,20 +297,17 @@ fn test_pie_envido_after_mano_plays_card_preserves_played_card_mano_0() {
 
 #[test]
 fn test_pie_envido_after_mano_plays_card_mano_1() {
-    // P0 (Pie):  7 Bastos (16), 5 Bastos (14), 1 Copas (30) -> dealt Envido = 32
-    // P1 (Mano): 7 Espadas (6), 6 Espadas (5), 1 Oros (20) -> dealt Envido = 33
+    // P0 (Pie):  7b (16), 5b (14), 1c (30) -> 32
+    // P1 (Mano): 7e (6), 6e (5), 1o (20) -> 33
     let hands = [[16, 14, 30], [6, 5, 20]];
     let s0 = BitboardState::new(hands, 1);
 
-    // Mano (P1) plays 7 Espadas (card index 0) in Trick 1
     let s1 = s0.step(ACTION_PLAY_CARD_0);
     assert_eq!(s1.active_player(), 0);
 
-    // Pie (P0) calls Envido
     let s2 = s1.step(ACTION_ENVIDO);
     assert_eq!(s2.active_player(), 1);
 
-    // Mano (P1) accepts Envido -> 33 > 32
     let s3 = s2.step(ACTION_QUIERO_ENVIDO);
     assert!(s3.envido_resolved());
     assert_eq!(s3.score(), (0, 2), "Mano (P1)'s 33 (with played 7e) must beat Pie (P0)'s 32");

@@ -152,9 +152,8 @@ def test_state_transition_sequence_parity():
 
 
 def test_pie_envido_after_mano_plays_card_parity():
-    """Verify native matches Python when Mano plays card 0 in Trick 1 and Pie calls Envido."""
-    # P0 (Mano): 7e (6), 6e (5), 1o (20) -> dealt Envido = 33
-    # P1 (Pie):  7b (16), 5b (14), 1c (30) -> dealt Envido = 32
+    # P0 (Mano): 7e (6), 6e (5), 1o (20) -> 33
+    # P1 (Pie):  7b (16), 5b (14), 1c (30) -> 32
     h0_ids = [6, 5, 20]
     h1_ids = [16, 14, 30]
 

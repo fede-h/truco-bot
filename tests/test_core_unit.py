@@ -119,61 +119,58 @@ def test_state_envido_quiero():
 
 
 def test_mid_trick_truco_reraise_restores_pie_turn():
-    """After Mano leads a card and Pie->Mano->Pie resolve Truco/Retruco, Pie must act."""
     hands = [
         [create_card(1, Suit.ESPADAS), create_card(7, Suit.ESPADAS), create_card(4, Suit.ESPADAS)],
         [create_card(4, Suit.COPAS), create_card(5, Suit.COPAS), create_card(6, Suit.COPAS)],
     ]
     state = create_initial_hand_state(hands, mano=0)
 
-    state = step(state, Action.PLAY_CARD_0)  # Mano (0) leads Trick 1
+    state = step(state, Action.PLAY_CARD_0)
     assert state.active_player == 1
 
-    state = step(state, Action.TRUCO)  # Pie (1) calls Truco
+    state = step(state, Action.TRUCO)
     assert state.active_player == 0
 
-    state = step(state, Action.RETRUCO)  # Mano (0) counter-raises Retruco
+    state = step(state, Action.RETRUCO)
     assert state.active_player == 1
 
-    state = step(state, Action.QUIERO_TRUCO)  # Pie (1) accepts Retruco
+    state = step(state, Action.QUIERO_TRUCO)
     assert state.truco_level == 3
     assert state.active_player == 1, "Pie (1 - trick_leader) must play the second card of Trick 1"
 
-    state = step(state, Action.PLAY_CARD_0)  # Pie finishes Trick 1
+    state = step(state, Action.PLAY_CARD_0)
     assert state.current_trick == 1
     assert len(state.hands[0]) == 2
     assert len(state.hands[1]) == 2
 
 
 def test_mid_trick_envido_reraise_quiero_restores_pie_turn():
-    """After Mano leads a card and Pie->Mano->Pie resolve Envido/Real Envido with Quiero, Pie must act."""
     hands = [
         [create_card(7, Suit.ESPADAS), create_card(6, Suit.ESPADAS), create_card(1, Suit.OROS)],
         [create_card(10, Suit.COPAS), create_card(11, Suit.COPAS), create_card(2, Suit.BASTOS)],
     ]
     state = create_initial_hand_state(hands, mano=0)
 
-    state = step(state, Action.PLAY_CARD_0)  # Mano (0) leads Trick 1
-    state = step(state, Action.ENVIDO)  # Pie (1) calls Envido
-    state = step(state, Action.REAL_ENVIDO)  # Mano (0) counter-raises Real Envido
-    state = step(state, Action.QUIERO_ENVIDO)  # Pie (1) accepts
+    state = step(state, Action.PLAY_CARD_0)
+    state = step(state, Action.ENVIDO)
+    state = step(state, Action.REAL_ENVIDO)
+    state = step(state, Action.QUIERO_ENVIDO)
 
     assert state.envido_resolved
     assert state.active_player == 1, "Pie (1 - trick_leader) must play the second card of Trick 1"
 
 
 def test_mid_trick_envido_reraise_no_quiero_restores_pie_turn():
-    """After Mano leads a card and Pie->Mano->Pie resolve Envido/Real Envido with No Quiero, Pie must act."""
     hands = [
         [create_card(7, Suit.ESPADAS), create_card(6, Suit.ESPADAS), create_card(1, Suit.OROS)],
         [create_card(10, Suit.COPAS), create_card(11, Suit.COPAS), create_card(2, Suit.BASTOS)],
     ]
     state = create_initial_hand_state(hands, mano=0)
 
-    state = step(state, Action.PLAY_CARD_0)  # Mano (0) leads Trick 1
-    state = step(state, Action.ENVIDO)  # Pie (1) calls Envido
-    state = step(state, Action.REAL_ENVIDO)  # Mano (0) counter-raises Real Envido
-    state = step(state, Action.NO_QUIERO_ENVIDO)  # Pie (1) declines
+    state = step(state, Action.PLAY_CARD_0)
+    state = step(state, Action.ENVIDO)
+    state = step(state, Action.REAL_ENVIDO)
+    state = step(state, Action.NO_QUIERO_ENVIDO)
 
     assert state.envido_resolved
     assert state.active_player == 1, "Pie (1 - trick_leader) must play the second card of Trick 1"

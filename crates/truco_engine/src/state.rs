@@ -125,7 +125,6 @@ impl BitboardState {
         }
     }
 
-    /// Reconstructs the player's 3-card dealt hand during Trick 1 (zero-allocation).
     #[inline]
     fn dealt_hand(&self, player: usize) -> [u8; 3] {
         let mut hand = self.hands[player];

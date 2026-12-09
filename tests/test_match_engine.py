@@ -252,11 +252,11 @@ class TestTrucoMatchFaltaEnvido:
             (15, 2, 5, 0, 13, (15, 5), True),
             (15, 2, 5, 1, 10, (2, 15), True),
             # 30-pt match, buenas (>= 15): awards target - max(scores)
-            (30, 18, 8, 1, 12, (18, 20), False),  # trailing winner does NOT end match
-            (30, 18, 8, 0, 12, (30, 8), True),  # leading winner ends match immediately
+            (30, 18, 8, 1, 12, (18, 20), False),
+            (30, 18, 8, 0, 12, (30, 8), True),
             # 15-pt match, buenas (>= 7): awards target - max(scores)
-            (15, 8, 4, 1, 7, (8, 11), False),  # trailing winner does NOT end match
-            (15, 8, 4, 0, 7, (15, 4), True),  # leading winner ends match immediately
+            (15, 8, 4, 1, 7, (8, 11), False),
+            (15, 8, 4, 0, 7, (15, 4), True),
         ],
     )
     def test_falta_envido_uses_live_match_scores(
@@ -298,8 +298,8 @@ class TestTrucoMatchFaltaEnvido:
         assert state.is_match_done is False
         assert hand_done is False
 
-        # Hand continues normally and Truco points are still added without double-counting Envido
-        match.step(Action.IR_AL_MAZO)  # P0 (mano) folds -> P1 gets 1 truco point
+        # Verify Truco points accumulate after Falta Envido without double-counting Envido
+        match.step(Action.IR_AL_MAZO)
         assert (match.state.match_score_p0, match.state.match_score_p1) == (20, 21)
         assert match.state.is_match_done is False
 
