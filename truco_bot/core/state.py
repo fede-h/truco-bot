@@ -186,6 +186,10 @@ def dealt_hand(state: GameState, player: int) -> list[Card]:
     return state.hands[player] + [c for p, c in state.played_cards if p == player]
 
 
+def _trick_turn_player(state: GameState) -> int:
+    return 1 - state.trick_leader if len(state.trick_cards) % 2 == 1 else state.trick_leader
+
+
 def step(state: GameState, action: Action) -> GameState:
     new_state = _clone_state(state)
     player = new_state.active_player
@@ -208,9 +212,7 @@ def step(state: GameState, action: Action) -> GameState:
         new_state.envido_chain.append(action)
         new_state.pending_envido_response = False
         new_state.envido_resolved = True
-        new_state.active_player = (
-            other_player if len(new_state.trick_cards) % 2 == 1 else new_state.trick_leader
-        )
+        new_state.active_player = _trick_turn_player(new_state)
 
         # ponytail: Envido counts all 3 dealt cards, including any card already played in Trick 1
         envido_p0 = calculate_envido(dealt_hand(new_state, 0))
@@ -239,9 +241,7 @@ def step(state: GameState, action: Action) -> GameState:
         new_state.envido_chain.append(action)
         new_state.pending_envido_response = False
         new_state.envido_resolved = True
-        new_state.active_player = (
-            other_player if len(new_state.trick_cards) % 2 == 1 else new_state.trick_leader
-        )
+        new_state.active_player = _trick_turn_player(new_state)
 
         caller = other_player
         chain = new_state.envido_chain
@@ -280,9 +280,7 @@ def step(state: GameState, action: Action) -> GameState:
     if action == Action.QUIERO_TRUCO:
         new_state.pending_truco_response = False
         new_state.truco_level += 1
-        new_state.active_player = (
-            other_player if len(new_state.trick_cards) % 2 == 1 else new_state.trick_leader
-        )
+        new_state.active_player = _trick_turn_player(new_state)
         return new_state
 
     if action == Action.NO_QUIERO_TRUCO:

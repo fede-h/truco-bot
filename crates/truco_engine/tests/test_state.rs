@@ -231,3 +231,51 @@ fn test_ir_al_mazo_immediate_surrender() {
     assert_eq!(s1.winner(), Some(1));
     assert_eq!(s1.points_won(), 1);
 }
+
+#[test]
+fn test_mid_trick_truco_reraise_restores_pie_turn() {
+    // Mano (0) leads Trick 1, Pie (1) calls TRUCO, Mano (0) raises RETRUCO,
+    // Pie (1) accepts QUIERO_TRUCO -> active_player must be Pie (1 = 1 - trick_leader).
+    let hands = [[0, 6, 3], [10, 26, 13]];
+    let s0 = BitboardState::new(hands, 0);
+
+    let s1 = s0.step(ACTION_PLAY_CARD_0);
+    assert_eq!(s1.active_player(), 1);
+
+    let s2 = s1.step(ACTION_TRUCO);
+    assert_eq!(s2.active_player(), 0);
+
+    let s3 = s2.step(ACTION_RETRUCO);
+    assert_eq!(s3.active_player(), 1);
+
+    let s4 = s3.step(ACTION_QUIERO_TRUCO);
+    assert_eq!(s4.truco_level(), 3);
+    assert_eq!(
+        s4.active_player(),
+        1,
+        "Pie (1 - trick_leader) must play the second card of Trick 1"
+    );
+
+    let s5 = s4.step(ACTION_PLAY_CARD_0);
+    assert_eq!(s5.current_trick(), 1);
+}
+
+#[test]
+fn test_mid_trick_envido_reraise_no_quiero_restores_pie_turn() {
+    // Mano (0) leads Trick 1, Pie (1) calls ENVIDO, Mano (0) raises REAL_ENVIDO,
+    // Pie (1) declines NO_QUIERO_ENVIDO -> active_player must be Pie (1 = 1 - trick_leader).
+    let hands = [[6, 5, 3], [16, 14, 13]];
+    let s0 = BitboardState::new(hands, 0);
+
+    let s1 = s0.step(ACTION_PLAY_CARD_0);
+    let s2 = s1.step(ACTION_ENVIDO);
+    let s3 = s2.step(ACTION_REAL_ENVIDO);
+    let s4 = s3.step(ACTION_NO_QUIERO_ENVIDO);
+
+    assert!(s4.envido_resolved());
+    assert_eq!(
+        s4.active_player(),
+        1,
+        "Pie (1 - trick_leader) must play the second card of Trick 1"
+    );
+}

@@ -116,6 +116,15 @@ impl BitboardState {
         (self.score_p0, self.score_p1)
     }
 
+    #[inline(always)]
+    fn trick_turn_player(&self) -> u8 {
+        if self.trick_cards[0] != 255 && self.trick_cards[1] == 255 {
+            1 - self.trick_leader
+        } else {
+            self.trick_leader
+        }
+    }
+
     pub fn legal_actions_mask(&self) -> u32 {
         if self.is_done() {
             return 0;
@@ -228,11 +237,7 @@ impl BitboardState {
             }
             next.flags &= !FLAG_PENDING_ENVIDO;
             next.flags |= FLAG_ENVIDO_RESOLVED;
-            next.active_player = if next.trick_cards[0] != 255 && next.trick_cards[1] == 255 {
-                other
-            } else {
-                next.trick_leader
-            };
+            next.active_player = next.trick_turn_player();
 
             let e0 = calculate_envido(&next.hands[0]);
             let e1 = calculate_envido(&next.hands[1]);
@@ -273,11 +278,7 @@ impl BitboardState {
             }
             next.flags &= !FLAG_PENDING_ENVIDO;
             next.flags |= FLAG_ENVIDO_RESOLVED;
-            next.active_player = if next.trick_cards[0] != 255 && next.trick_cards[1] == 255 {
-                other
-            } else {
-                next.trick_leader
-            };
+            next.active_player = next.trick_turn_player();
 
             let caller = other;
             let chain = &next.envido_chain[..next.envido_chain_len as usize];
@@ -324,11 +325,7 @@ impl BitboardState {
         if action == ACTION_QUIERO_TRUCO {
             next.flags &= !FLAG_PENDING_TRUCO;
             next.truco_level += 1;
-            next.active_player = if next.trick_cards[0] != 255 && next.trick_cards[1] == 255 {
-                other
-            } else {
-                next.trick_leader
-            };
+            next.active_player = next.trick_turn_player();
             return next;
         }
 
