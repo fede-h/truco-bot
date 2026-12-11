@@ -9,7 +9,7 @@ from typing import Literal, cast
 import yaml
 
 from truco_bot.agents.llm.agent import LLMAgent
-from truco_bot.agents.llm.config import LLMAgentConfig
+from truco_bot.agents.llm.config import DEFAULT_MAX_TOKENS, LLMAgentConfig
 from truco_bot.agents.llm.port import FatalProviderError, LLMProvider
 from truco_bot.agents.llm.providers import AnthropicAdapter, GeminiAdapter, OpenAICompatAdapter
 
@@ -75,7 +75,7 @@ def load_presets(config_path: Path | None = None) -> dict[str, LLMAgentConfig]:
             api_key_env=api_key_env,
             base_url=entry.get("base_url"),
             temperature=float(entry.get("temperature", 0.2)),
-            max_tokens=int(entry.get("max_tokens", 256)),
+            max_tokens=int(entry.get("max_tokens", DEFAULT_MAX_TOKENS)),
             timeout_s=float(entry.get("timeout_s", 30.0)),
             max_retries=int(entry.get("max_retries", 2)),
             max_calls=int(entry["max_calls"]) if entry.get("max_calls") is not None else None,

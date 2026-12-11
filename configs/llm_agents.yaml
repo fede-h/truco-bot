@@ -22,3 +22,26 @@ agents:
     model: qwen2.5:14b
     base_url: http://localhost:11434/v1
     temperature: 0.2
+
+  50x-qwen3.8-27b:
+    provider: openai_compat
+    model: qwen3.8-27b
+    api_key_env: FIFTYX_API_KEY
+    base_url: https://api.ai.50x.energy/v1
+    temperature: 0.2
+
+  50x-deepseek-v4.1-flash:
+    provider: openai_compat
+    model: deepseek-ai/DeepSeek-V4.1-Flash-1017
+    api_key_env: FIFTYX_API_KEY
+    base_url: https://api.ai.50x.energy/v1
+    temperature: 0.2
+    timeout_s: 90.0
+
+  50x-glm-5.3-flash:
+    provider: openai_compat
+    model: zai-org/GLM-5.3-Flash
+    api_key_env: FIFTYX_API_KEY
+    base_url: https://api.ai.50x.energy/v1
+    temperature: 0.2
+    timeout_s: 90.0

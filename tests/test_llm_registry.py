@@ -29,6 +29,9 @@ class TestLoadPresets:
             "claude-sonnet",
             "gemini-flash",
             "ollama-qwen",
+            "50x-qwen3.8-27b",
+            "50x-deepseek-v4.1-flash",
+            "50x-glm-5.3-flash",
         }
         assert presets["gpt-4o-mini"].provider == "openai"
         assert presets["gpt-4o-mini"].model == "gpt-4o-mini"

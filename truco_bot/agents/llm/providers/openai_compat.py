@@ -54,7 +54,14 @@ class OpenAICompatAdapter:
         first = choices[0]
         message = first.get("message") if isinstance(first, dict) else None
         content = message.get("content") if isinstance(message, dict) else None
-        if not isinstance(content, str):
+        finish_reason = first.get("finish_reason") if isinstance(first, dict) else None
+        if not isinstance(content, str) or not content.strip():
+            if finish_reason == "length":
+                raise LLMProviderError(
+                    "OpenAI-compatible response truncated with empty content "
+                    f"(finish_reason='length', max_tokens={request.max_tokens}; "
+                    "likely exhausted budget during reasoning)"
+                )
             raise LLMProviderError("OpenAI-compatible response missing message content")
 
         usage = data.get("usage")

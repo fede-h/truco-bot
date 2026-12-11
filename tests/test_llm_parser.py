@@ -29,7 +29,7 @@ class TestConfigContracts:
         assert cfg.api_key_env is None
         assert cfg.base_url is None
         assert cfg.temperature == 0.2
-        assert cfg.max_tokens == 256
+        assert cfg.max_tokens == 16384
         assert cfg.timeout_s == 30.0
         assert cfg.max_retries == 2
         assert cfg.max_calls is None
