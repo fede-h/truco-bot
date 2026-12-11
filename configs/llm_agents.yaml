@@ -1,0 +1,24 @@
+agents:
+  gpt-4o-mini:
+    provider: openai
+    model: gpt-4o-mini
+    api_key_env: OPENAI_API_KEY
+    temperature: 0.2
+
+  claude-sonnet:
+    provider: anthropic
+    model: claude-sonnet-4-20250514
+    api_key_env: ANTHROPIC_API_KEY
+    temperature: 0.2
+
+  gemini-flash:
+    provider: gemini
+    model: gemini-2.5-flash
+    api_key_env: GEMINI_API_KEY
+    temperature: 0.2
+
+  ollama-qwen:
+    provider: openai_compat
+    model: qwen2.5:14b
+    base_url: http://localhost:11434/v1
+    temperature: 0.2
