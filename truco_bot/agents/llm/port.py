@@ -1,0 +1,47 @@
+from dataclasses import dataclass
+from typing import Literal, Protocol
+
+
+@dataclass(frozen=True, slots=True)
+class LLMMessage:
+    role: Literal["system", "user", "assistant"]
+    content: str
+
+
+@dataclass(frozen=True, slots=True)
+class LLMRequest:
+    model: str
+    messages: tuple[LLMMessage, ...]
+    temperature: float
+    max_tokens: int
+    timeout_s: float
+    json_mode: bool = True
+
+
+@dataclass(frozen=True, slots=True)
+class LLMResponse:
+    content: str
+    input_tokens: int | None
+    output_tokens: int | None
+    latency_ms: float
+    raw_model: str | None = None
+
+
+class LLMProvider(Protocol):
+    def complete(self, request: LLMRequest) -> LLMResponse: ...
+
+
+class LLMProviderError(Exception):
+    """Base error for LLM provider failures."""
+
+
+class TransientProviderError(LLMProviderError):
+    """Retryable provider error (429, 5xx, network or read timeouts)."""
+
+
+class FatalProviderError(LLMProviderError):
+    """Non-retryable provider error (400, 401, 403, 404, invalid config)."""
+
+
+class BudgetExceededError(LLMProviderError):
+    """Raised when an agent exceeds its configured max_calls budget."""

@@ -14,6 +14,7 @@ class ShowdownConfig:
     n_matches: int = 100
     seed: int = 42
     track_bluff: bool = True
+    max_calls: int | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.candidate, str) or not self.candidate.strip():
@@ -28,12 +29,18 @@ class ShowdownConfig:
             raise TypeError(f"seed must be an int, got {type(self.seed).__name__}")
         if not isinstance(self.track_bluff, bool):
             raise TypeError(f"track_bluff must be a bool, got {type(self.track_bluff).__name__}")
+        if self.max_calls is not None and (
+            isinstance(self.max_calls, bool)
+            or not isinstance(self.max_calls, int)
+            or self.max_calls <= 0
+        ):
+            raise ValueError(f"max_calls must be greater than 0, got {self.max_calls}")
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> "ShowdownConfig":
         if not isinstance(d, dict):
             raise TypeError(f"Expected dict, got {type(d).__name__}")
-        known = {"candidate", "opponents", "n_matches", "seed", "track_bluff"}
+        known = {"candidate", "opponents", "n_matches", "seed", "track_bluff", "max_calls"}
         if unknown := set(d) - known:
             raise ValueError(f"Unknown configuration keys: {unknown}")
         if "candidate" not in d:

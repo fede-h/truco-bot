@@ -1,0 +1,79 @@
+from typing import Any
+
+import httpx
+
+from truco_bot.agents.llm.port import LLMProviderError, LLMRequest, LLMResponse
+from truco_bot.agents.llm.providers._http import (
+    build_client,
+    optional_int,
+    optional_str,
+    post_json,
+)
+
+
+class OpenAICompatAdapter:
+    """HTTP adapter for OpenAI-compatible Chat Completions endpoints (OpenAI, OpenRouter, Ollama)."""
+
+    def __init__(
+        self,
+        base_url: str = "https://api.openai.com/v1",
+        api_key: str | None = None,
+        transport: httpx.BaseTransport | None = None,
+        client: httpx.Client | None = None,
+    ) -> None:
+        self._base_url = base_url.rstrip("/")
+        self._api_key = api_key
+        self._client, self._owns_client = build_client(transport=transport, client=client)
+
+    def complete(self, request: LLMRequest) -> LLMResponse:
+        url = f"{self._base_url}/chat/completions"
+        headers: dict[str, str] = {"content-type": "application/json"}
+        if self._api_key:
+            headers["authorization"] = f"Bearer {self._api_key}"
+
+        payload: dict[str, Any] = {
+            "model": request.model,
+            "messages": [{"role": m.role, "content": m.content} for m in request.messages],
+            "temperature": request.temperature,
+            "max_tokens": request.max_tokens,
+        }
+        if request.json_mode:
+            payload["response_format"] = {"type": "json_object"}
+
+        data, latency_ms = post_json(
+            self._client,
+            url,
+            headers=headers,
+            payload=payload,
+            timeout_s=request.timeout_s,
+        )
+
+        choices = data.get("choices")
+        if not isinstance(choices, list) or not choices:
+            raise LLMProviderError("OpenAI-compatible response missing choices")
+        first = choices[0]
+        message = first.get("message") if isinstance(first, dict) else None
+        content = message.get("content") if isinstance(message, dict) else None
+        finish_reason = first.get("finish_reason") if isinstance(first, dict) else None
+        if not isinstance(content, str) or not content.strip():
+            if finish_reason == "length":
+                raise LLMProviderError(
+                    "OpenAI-compatible response truncated with empty content "
+                    f"(finish_reason='length', max_tokens={request.max_tokens}; "
+                    "likely exhausted budget during reasoning)"
+                )
+            raise LLMProviderError("OpenAI-compatible response missing message content")
+
+        usage = data.get("usage")
+        usage_dict = usage if isinstance(usage, dict) else {}
+        return LLMResponse(
+            content=content,
+            input_tokens=optional_int(usage_dict.get("prompt_tokens")),
+            output_tokens=optional_int(usage_dict.get("completion_tokens")),
+            latency_ms=latency_ms,
+            raw_model=optional_str(data.get("model")),
+        )
+
+    def close(self) -> None:
+        if self._owns_client:
+            self._client.close()

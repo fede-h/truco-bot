@@ -1,0 +1,47 @@
+agents:
+  gpt-4o-mini:
+    provider: openai
+    model: gpt-4o-mini
+    api_key_env: OPENAI_API_KEY
+    temperature: 0.2
+
+  claude-sonnet:
+    provider: anthropic
+    model: claude-sonnet-4-20250514
+    api_key_env: ANTHROPIC_API_KEY
+    temperature: 0.2
+
+  gemini-flash:
+    provider: gemini
+    model: gemini-2.5-flash
+    api_key_env: GEMINI_API_KEY
+    temperature: 0.2
+
+  ollama-qwen:
+    provider: openai_compat
+    model: qwen2.5:14b
+    base_url: http://localhost:11434/v1
+    temperature: 0.2
+
+  50x-qwen3.8-27b:
+    provider: openai_compat
+    model: qwen3.8-27b
+    api_key_env: FIFTYX_API_KEY
+    base_url: https://api.ai.50x.energy/v1
+    temperature: 0.2
+
+  50x-deepseek-v4.1-flash:
+    provider: openai_compat
+    model: deepseek-ai/DeepSeek-V4.1-Flash-1017
+    api_key_env: FIFTYX_API_KEY
+    base_url: https://api.ai.50x.energy/v1
+    temperature: 0.2
+    timeout_s: 90.0
+
+  50x-glm-5.3-flash:
+    provider: openai_compat
+    model: zai-org/GLM-5.3-Flash
+    api_key_env: FIFTYX_API_KEY
+    base_url: https://api.ai.50x.energy/v1
+    temperature: 0.2
+    timeout_s: 90.0
