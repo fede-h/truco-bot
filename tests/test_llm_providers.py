@@ -1,0 +1,537 @@
+import json
+from typing import Any
+
+import httpx
+import pytest
+
+from truco_bot.agents.llm.port import (
+    FatalProviderError,
+    LLMMessage,
+    LLMProviderError,
+    LLMRequest,
+    TransientProviderError,
+)
+from truco_bot.agents.llm.providers import (
+    AnthropicAdapter,
+    GeminiAdapter,
+    OpenAICompatAdapter,
+)
+
+
+def _sample_request(*, model: str = "gpt-4o-mini", json_mode: bool = True) -> LLMRequest:
+    return LLMRequest(
+        model=model,
+        messages=(
+            LLMMessage(role="system", content="You play Truco."),
+            LLMMessage(role="user", content="Your turn."),
+        ),
+        temperature=0.2,
+        max_tokens=256,
+        timeout_s=15.0,
+        json_mode=json_mode,
+    )
+
+
+class TestOpenAICompatAdapter:
+    def test_sends_expected_request_and_extracts_response(self) -> None:
+        captured: dict[str, Any] = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            captured["method"] = request.method
+            captured["url"] = str(request.url)
+            captured["headers"] = dict(request.headers)
+            captured["body"] = json.loads(request.content.decode("utf-8"))
+            return httpx.Response(
+                200,
+                json={
+                    "id": "chatcmpl-123",
+                    "model": "gpt-4o-mini-2024-07-18",
+                    "choices": [
+                        {
+                            "index": 0,
+                            "message": {
+                                "role": "assistant",
+                                "content": '{"action": "TRUCO", "reasoning": "strong hand"}',
+                            },
+                        }
+                    ],
+                    "usage": {"prompt_tokens": 120, "completion_tokens": 24},
+                },
+            )
+
+        adapter = OpenAICompatAdapter(
+            base_url="https://api.openai.com/v1/",
+            api_key="sk-test-key",
+            transport=httpx.MockTransport(handler),
+        )
+        try:
+            response = adapter.complete(_sample_request(json_mode=True))
+        finally:
+            adapter.close()
+
+        assert captured["method"] == "POST"
+        assert captured["url"] == "https://api.openai.com/v1/chat/completions"
+        assert captured["headers"]["authorization"] == "Bearer sk-test-key"
+        assert captured["body"] == {
+            "model": "gpt-4o-mini",
+            "messages": [
+                {"role": "system", "content": "You play Truco."},
+                {"role": "user", "content": "Your turn."},
+            ],
+            "temperature": 0.2,
+            "max_tokens": 256,
+            "response_format": {"type": "json_object"},
+        }
+        assert response.content == '{"action": "TRUCO", "reasoning": "strong hand"}'
+        assert response.input_tokens == 120
+        assert response.output_tokens == 24
+        assert response.raw_model == "gpt-4o-mini-2024-07-18"
+        assert response.latency_ms >= 0.0
+
+    def test_keyless_ollama_omits_auth_header_and_json_mode_false_omits_response_format(
+        self,
+    ) -> None:
+        captured: dict[str, Any] = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            captured["url"] = str(request.url)
+            captured["headers"] = dict(request.headers)
+            captured["body"] = json.loads(request.content.decode("utf-8"))
+            return httpx.Response(
+                200,
+                json={
+                    "model": "qwen2.5:14b",
+                    "choices": [{"message": {"role": "assistant", "content": "ok"}}],
+                },
+            )
+
+        adapter = OpenAICompatAdapter(
+            base_url="http://localhost:11434/v1",
+            api_key=None,
+            transport=httpx.MockTransport(handler),
+        )
+        try:
+            response = adapter.complete(_sample_request(model="qwen2.5:14b", json_mode=False))
+        finally:
+            adapter.close()
+
+        assert captured["url"] == "http://localhost:11434/v1/chat/completions"
+        assert "authorization" not in captured["headers"]
+        assert "response_format" not in captured["body"]
+        assert response.content == "ok"
+        assert response.input_tokens is None
+        assert response.output_tokens is None
+
+    @pytest.mark.parametrize("status_code", [429, 500, 502, 503, 504])
+    def test_transient_http_errors_raise_transient_provider_error(self, status_code: int) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(status_code, json={"error": "temporary"})
+
+        adapter = OpenAICompatAdapter(
+            api_key="sk-test",
+            transport=httpx.MockTransport(handler),
+        )
+        try:
+            with pytest.raises(TransientProviderError):
+                adapter.complete(_sample_request())
+        finally:
+            adapter.close()
+
+    @pytest.mark.parametrize("status_code", [400, 401, 403, 404])
+    def test_fatal_http_errors_raise_fatal_provider_error(self, status_code: int) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(status_code, json={"error": "fatal"})
+
+        adapter = OpenAICompatAdapter(
+            api_key="sk-test",
+            transport=httpx.MockTransport(handler),
+        )
+        try:
+            with pytest.raises(FatalProviderError):
+                adapter.complete(_sample_request())
+        finally:
+            adapter.close()
+
+    def test_timeout_and_transport_error_raise_transient_provider_error(self) -> None:
+        def timeout_handler(request: httpx.Request) -> httpx.Response:
+            raise httpx.ReadTimeout("timed out")
+
+        def network_handler(request: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("connection refused")
+
+        adapter_timeout = OpenAICompatAdapter(transport=httpx.MockTransport(timeout_handler))
+        adapter_net = OpenAICompatAdapter(transport=httpx.MockTransport(network_handler))
+        try:
+            with pytest.raises(TransientProviderError):
+                adapter_timeout.complete(_sample_request())
+            with pytest.raises(TransientProviderError):
+                adapter_net.complete(_sample_request())
+        finally:
+            adapter_timeout.close()
+            adapter_net.close()
+
+    @pytest.mark.parametrize(
+        "response",
+        [
+            httpx.Response(200, text="not-json"),
+            httpx.Response(200, json={}),
+            httpx.Response(200, json={"choices": []}),
+            httpx.Response(200, json={"choices": [{"message": {"content": None}}]}),
+        ],
+    )
+    def test_malformed_response_raises_provider_error(self, response: httpx.Response) -> None:
+        adapter = OpenAICompatAdapter(transport=httpx.MockTransport(lambda _: response))
+        try:
+            with pytest.raises(LLMProviderError):
+                adapter.complete(_sample_request())
+        finally:
+            adapter.close()
+
+
+class TestAnthropicAdapter:
+    def test_sends_expected_request_and_extracts_response(self) -> None:
+        captured: dict[str, Any] = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            captured["method"] = request.method
+            captured["url"] = str(request.url)
+            captured["headers"] = dict(request.headers)
+            captured["body"] = json.loads(request.content.decode("utf-8"))
+            return httpx.Response(
+                200,
+                json={
+                    "id": "msg_123",
+                    "type": "message",
+                    "role": "assistant",
+                    "model": "claude-sonnet-4-20250514",
+                    "content": [
+                        {"type": "text", "text": '{"action": "ENVIDO", '},
+                        {"type": "text", "text": '"reasoning": "31 points"}'},
+                    ],
+                    "usage": {"input_tokens": 210, "output_tokens": 35},
+                },
+            )
+
+        request = LLMRequest(
+            model="claude-sonnet-4-20250514",
+            messages=(
+                LLMMessage(role="system", content="Rules of Truco."),
+                LLMMessage(role="user", content="Hand state"),
+                LLMMessage(role="assistant", content="Previous reply"),
+                LLMMessage(role="user", content="Retry"),
+            ),
+            temperature=0.2,
+            max_tokens=256,
+            timeout_s=20.0,
+            json_mode=True,
+        )
+
+        adapter = AnthropicAdapter(
+            api_key="ant-secret",
+            base_url="https://api.anthropic.com/",
+            anthropic_version="2023-06-01",
+            transport=httpx.MockTransport(handler),
+        )
+        try:
+            response = adapter.complete(request)
+        finally:
+            adapter.close()
+
+        assert captured["method"] == "POST"
+        assert captured["url"] == "https://api.anthropic.com/v1/messages"
+        assert captured["headers"]["x-api-key"] == "ant-secret"
+        assert captured["headers"]["anthropic-version"] == "2023-06-01"
+        assert captured["headers"]["content-type"] == "application/json"
+        assert captured["body"] == {
+            "model": "claude-sonnet-4-20250514",
+            "system": "Rules of Truco.",
+            "messages": [
+                {"role": "user", "content": "Hand state"},
+                {"role": "assistant", "content": "Previous reply"},
+                {"role": "user", "content": "Retry"},
+            ],
+            "temperature": 0.2,
+            "max_tokens": 256,
+        }
+        assert response.content == '{"action": "ENVIDO", "reasoning": "31 points"}'
+        assert response.input_tokens == 210
+        assert response.output_tokens == 35
+        assert response.raw_model == "claude-sonnet-4-20250514"
+        assert response.latency_ms >= 0.0
+
+    def test_omits_system_field_when_no_system_messages(self) -> None:
+        captured: dict[str, Any] = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            captured["body"] = json.loads(request.content.decode("utf-8"))
+            return httpx.Response(
+                200,
+                json={
+                    "model": "claude-sonnet-4-20250514",
+                    "content": [{"type": "text", "text": '{"action": "MAZO"}'}],
+                },
+            )
+
+        request = LLMRequest(
+            model="claude-sonnet-4-20250514",
+            messages=(LLMMessage(role="user", content="Play"),),
+            temperature=0.1,
+            max_tokens=128,
+            timeout_s=10.0,
+        )
+
+        adapter = AnthropicAdapter(api_key="ant-secret", transport=httpx.MockTransport(handler))
+        try:
+            response = adapter.complete(request)
+        finally:
+            adapter.close()
+
+        assert "system" not in captured["body"]
+        assert response.content == '{"action": "MAZO"}'
+        assert response.input_tokens is None
+        assert response.output_tokens is None
+
+    @pytest.mark.parametrize("status_code", [429, 500, 503])
+    def test_transient_http_errors_raise_transient_provider_error(self, status_code: int) -> None:
+        adapter = AnthropicAdapter(
+            api_key="ant-secret",
+            transport=httpx.MockTransport(lambda _: httpx.Response(status_code, text="overload")),
+        )
+        try:
+            with pytest.raises(TransientProviderError):
+                adapter.complete(_sample_request(model="claude-sonnet-4-20250514"))
+        finally:
+            adapter.close()
+
+    @pytest.mark.parametrize("status_code", [400, 401, 403, 404])
+    def test_fatal_http_errors_raise_fatal_provider_error(self, status_code: int) -> None:
+        adapter = AnthropicAdapter(
+            api_key="ant-secret",
+            transport=httpx.MockTransport(lambda _: httpx.Response(status_code, text="bad key")),
+        )
+        try:
+            with pytest.raises(FatalProviderError):
+                adapter.complete(_sample_request(model="claude-sonnet-4-20250514"))
+        finally:
+            adapter.close()
+
+    def test_timeout_raises_transient_provider_error(self) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            raise httpx.ReadTimeout("timeout")
+
+        adapter = AnthropicAdapter(api_key="ant-secret", transport=httpx.MockTransport(handler))
+        try:
+            with pytest.raises(TransientProviderError):
+                adapter.complete(_sample_request(model="claude-sonnet-4-20250514"))
+        finally:
+            adapter.close()
+
+    @pytest.mark.parametrize(
+        "response",
+        [
+            httpx.Response(200, json={}),
+            httpx.Response(200, json={"content": []}),
+            httpx.Response(200, json={"content": [{"type": "tool_use", "id": "1"}]}),
+        ],
+    )
+    def test_malformed_response_raises_provider_error(self, response: httpx.Response) -> None:
+        adapter = AnthropicAdapter(
+            api_key="ant-secret",
+            transport=httpx.MockTransport(lambda _: response),
+        )
+        try:
+            with pytest.raises(LLMProviderError):
+                adapter.complete(_sample_request(model="claude-sonnet-4-20250514"))
+        finally:
+            adapter.close()
+
+
+class TestGeminiAdapter:
+    def test_sends_expected_request_and_extracts_response(self) -> None:
+        captured: dict[str, Any] = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            captured["method"] = request.method
+            captured["url"] = str(request.url)
+            captured["headers"] = dict(request.headers)
+            captured["body"] = json.loads(request.content.decode("utf-8"))
+            return httpx.Response(
+                200,
+                json={
+                    "candidates": [
+                        {
+                            "content": {
+                                "role": "model",
+                                "parts": [
+                                    {"text": '{"action": "PLAY_CARD_0", '},
+                                    {"text": '"reasoning": "win trick 1"}'},
+                                ],
+                            }
+                        }
+                    ],
+                    "usageMetadata": {
+                        "promptTokenCount": 180,
+                        "candidatesTokenCount": 28,
+                    },
+                    "modelVersion": "gemini-2.5-flash-001",
+                },
+            )
+
+        request = LLMRequest(
+            model="gemini-2.5-flash",
+            messages=(
+                LLMMessage(role="system", content="Truco rules."),
+                LLMMessage(role="user", content="State turn 1"),
+                LLMMessage(role="assistant", content="Bad JSON"),
+                LLMMessage(role="user", content="Fix JSON"),
+            ),
+            temperature=0.2,
+            max_tokens=256,
+            timeout_s=25.0,
+            json_mode=True,
+        )
+
+        adapter = GeminiAdapter(
+            api_key="gem-secret",
+            base_url="https://generativelanguage.googleapis.com/",
+            transport=httpx.MockTransport(handler),
+        )
+        try:
+            response = adapter.complete(request)
+        finally:
+            adapter.close()
+
+        assert captured["method"] == "POST"
+        assert (
+            captured["url"]
+            == "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
+        )
+        assert captured["headers"]["x-goog-api-key"] == "gem-secret"
+        assert captured["body"] == {
+            "systemInstruction": {"parts": [{"text": "Truco rules."}]},
+            "contents": [
+                {"role": "user", "parts": [{"text": "State turn 1"}]},
+                {"role": "model", "parts": [{"text": "Bad JSON"}]},
+                {"role": "user", "parts": [{"text": "Fix JSON"}]},
+            ],
+            "generationConfig": {
+                "temperature": 0.2,
+                "maxOutputTokens": 256,
+                "responseMimeType": "application/json",
+            },
+        }
+        assert response.content == '{"action": "PLAY_CARD_0", "reasoning": "win trick 1"}'
+        assert response.input_tokens == 180
+        assert response.output_tokens == 28
+        assert response.raw_model == "gemini-2.5-flash-001"
+        assert response.latency_ms >= 0.0
+
+    def test_omits_system_instruction_and_response_mime_type_when_not_applicable(self) -> None:
+        captured: dict[str, Any] = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            captured["body"] = json.loads(request.content.decode("utf-8"))
+            return httpx.Response(
+                200,
+                json={
+                    "candidates": [{"content": {"parts": [{"text": "plain text"}]}}],
+                },
+            )
+
+        request = LLMRequest(
+            model="gemini-2.5-flash",
+            messages=(LLMMessage(role="user", content="Hello"),),
+            temperature=0.5,
+            max_tokens=64,
+            timeout_s=10.0,
+            json_mode=False,
+        )
+
+        adapter = GeminiAdapter(api_key="gem-secret", transport=httpx.MockTransport(handler))
+        try:
+            response = adapter.complete(request)
+        finally:
+            adapter.close()
+
+        assert "systemInstruction" not in captured["body"]
+        assert "responseMimeType" not in captured["body"]["generationConfig"]
+        assert response.content == "plain text"
+        assert response.input_tokens is None
+        assert response.output_tokens is None
+        assert response.raw_model is None
+
+    @pytest.mark.parametrize("status_code", [429, 500, 503])
+    def test_transient_http_errors_raise_transient_provider_error(self, status_code: int) -> None:
+        adapter = GeminiAdapter(
+            api_key="gem-secret",
+            transport=httpx.MockTransport(lambda _: httpx.Response(status_code, text="busy")),
+        )
+        try:
+            with pytest.raises(TransientProviderError):
+                adapter.complete(_sample_request(model="gemini-2.5-flash"))
+        finally:
+            adapter.close()
+
+    @pytest.mark.parametrize("status_code", [400, 401, 403, 404])
+    def test_fatal_http_errors_raise_fatal_provider_error(self, status_code: int) -> None:
+        adapter = GeminiAdapter(
+            api_key="gem-secret",
+            transport=httpx.MockTransport(lambda _: httpx.Response(status_code, text="invalid")),
+        )
+        try:
+            with pytest.raises(FatalProviderError):
+                adapter.complete(_sample_request(model="gemini-2.5-flash"))
+        finally:
+            adapter.close()
+
+    def test_timeout_raises_transient_provider_error(self) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            raise httpx.ReadTimeout("timeout")
+
+        adapter = GeminiAdapter(api_key="gem-secret", transport=httpx.MockTransport(handler))
+        try:
+            with pytest.raises(TransientProviderError):
+                adapter.complete(_sample_request(model="gemini-2.5-flash"))
+        finally:
+            adapter.close()
+
+    @pytest.mark.parametrize(
+        "response",
+        [
+            httpx.Response(200, json={}),
+            httpx.Response(200, json={"candidates": []}),
+            httpx.Response(200, json={"candidates": [{"content": {"parts": []}}]}),
+        ],
+    )
+    def test_malformed_response_raises_provider_error(self, response: httpx.Response) -> None:
+        adapter = GeminiAdapter(
+            api_key="gem-secret",
+            transport=httpx.MockTransport(lambda _: response),
+        )
+        try:
+            with pytest.raises(LLMProviderError):
+                adapter.complete(_sample_request(model="gemini-2.5-flash"))
+        finally:
+            adapter.close()
+
+    def test_reuses_injected_client_and_does_not_close_it(self) -> None:
+        call_count = 0
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            nonlocal call_count
+            call_count += 1
+            return httpx.Response(
+                200,
+                json={"candidates": [{"content": {"parts": [{"text": f"reply-{call_count}"}]}}]},
+            )
+
+        client = httpx.Client(transport=httpx.MockTransport(handler))
+        try:
+            adapter = GeminiAdapter(api_key="gem-secret", client=client)
+            r1 = adapter.complete(_sample_request(model="gemini-2.5-flash"))
+            r2 = adapter.complete(_sample_request(model="gemini-2.5-flash"))
+            adapter.close()
+            assert not client.is_closed
+            assert (r1.content, r2.content) == ("reply-1", "reply-2")
+        finally:
+            client.close()
