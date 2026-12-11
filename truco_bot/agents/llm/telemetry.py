@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 
 
 @dataclass(frozen=True, slots=True)
@@ -13,27 +13,12 @@ class LLMTelemetrySnapshot:
     fallback_rate: float
 
     def to_dict(self) -> dict[str, int | float]:
-        return {
-            "calls": self.calls,
-            "input_tokens": self.input_tokens,
-            "output_tokens": self.output_tokens,
-            "total_latency_ms": self.total_latency_ms,
-            "mean_latency_ms": self.mean_latency_ms,
-            "retry_count": self.retry_count,
-            "fallback_count": self.fallback_count,
-            "fallback_rate": self.fallback_rate,
-        }
+        return asdict(self)
 
 
 class TelemetryTracker:
     def __init__(self) -> None:
-        self._calls = 0
-        self._input_tokens = 0
-        self._output_tokens = 0
-        self._total_latency_ms = 0.0
-        self._retry_count = 0
-        self._fallback_count = 0
-        self._decisions = 0
+        self.reset()
 
     def record_call(
         self,

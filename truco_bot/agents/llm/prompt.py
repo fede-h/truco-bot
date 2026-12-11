@@ -151,6 +151,11 @@ class PromptBuilder:
     ) -> tuple[LLMMessage, ...]:
         if player not in (0, 1):
             raise ValueError(f"Invalid player index {player!r}; expected 0 or 1.")
+        if player != state.active_player:
+            raise ValueError(
+                f"PromptBuilder requires player ({player}) == state.active_player "
+                f"({state.active_player}) to prevent out-of-turn hand leakage."
+            )
 
         # CRITICAL: Only ever read state.hands[player]; never access state.hands[1 - player].
         my_hand = state.hands[player]

@@ -76,7 +76,9 @@ class GeminiAdapter:
         text_chunks = [
             part["text"]
             for part in parts
-            if isinstance(part, dict) and isinstance(part.get("text"), str)
+            if isinstance(part, dict)
+            and isinstance(part.get("text"), str)
+            and part.get("thought") is not True
         ]
         if not text_chunks:
             raise LLMProviderError("Gemini response contained no text parts")
