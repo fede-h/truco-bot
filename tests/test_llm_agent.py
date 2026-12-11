@@ -394,7 +394,9 @@ class TestLLMAgentBudgetGuardrail:
             agent.act_from_state(state)
 
         assert len(provider.requests) == 1
-        assert agent.telemetry.snapshot().calls == 1
+        snap = agent.telemetry.snapshot()
+        assert snap.calls == 1
+        assert snap.retry_count == 0
 
     def test_raises_budget_exceeded_mid_transient_retry(self) -> None:
         state = _make_state()
@@ -404,15 +406,19 @@ class TestLLMAgentBudgetGuardrail:
                 _ok_response("ENVIDO"),
             ]
         )
+        sleeps: list[float] = []
         agent = LLMAgent(
             config=_make_config(max_retries=2, max_calls=1),
             provider=provider,
             seed=1,
-            sleep_fn=lambda _: None,
+            sleep_fn=sleeps.append,
         )
 
         with pytest.raises(BudgetExceededError):
             agent.act_from_state(state)
 
         assert len(provider.requests) == 1
-        assert agent.telemetry.snapshot().calls == 1
+        assert sleeps == []
+        snap = agent.telemetry.snapshot()
+        assert snap.calls == 1
+        assert snap.retry_count == 0

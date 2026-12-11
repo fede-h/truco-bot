@@ -158,7 +158,11 @@ def build_provider(
             api_key=api_key,
         )
     if config.provider == "openai_compat":
-        base_url = config.base_url or env.get("OPENAI_COMPAT_BASE_URL", "http://localhost:11434/v1")
+        base_url = (
+            config.base_url
+            or env.get("OPENAI_COMPAT_BASE_URL")
+            or "http://localhost:11434/v1"
+        )
         return OpenAICompatAdapter(base_url=base_url, api_key=api_key)
     if config.provider == "anthropic":
         if not api_key:

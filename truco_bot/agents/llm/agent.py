@@ -4,7 +4,7 @@ import logging
 import random
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Any
 
 from truco_bot.agents.base import Agent
@@ -36,11 +36,7 @@ class ReasoningEntry:
     reasoning: str
 
     def to_dict(self) -> dict[str, Any]:
-        return {
-            "trick": self.trick,
-            "action": self.action,
-            "reasoning": self.reasoning,
-        }
+        return asdict(self)
 
 
 class LLMAgent(Agent):
@@ -130,6 +126,7 @@ class LLMAgent(Agent):
                 self._telemetry.record_call(None, None, elapsed_ms)
                 fallback_reason = f"transient provider error: {exc}"
                 if attempt + 1 < max_attempts:
+                    self._check_budget()
                     self._telemetry.record_retry()
                     delay = self._backoff_base_s * (2**attempt) + self._rng.uniform(
                         0.0, self._backoff_jitter_s
@@ -137,17 +134,12 @@ class LLMAgent(Agent):
                     self._sleep_fn(delay)
                     continue
                 break
-            except FatalProviderError as exc:
-                elapsed_ms = (time.perf_counter() - started) * 1000.0
-                self._telemetry.record_call(None, None, elapsed_ms)
-                logger.warning("Fatal LLM provider error for %s: %s", self.config.name, exc)
-                fallback_reason = f"fatal provider error: {exc}"
-                break
             except LLMProviderError as exc:
                 elapsed_ms = (time.perf_counter() - started) * 1000.0
                 self._telemetry.record_call(None, None, elapsed_ms)
-                logger.warning("LLM provider error for %s: %s", self.config.name, exc)
-                fallback_reason = f"provider error: {exc}"
+                kind = "fatal provider error" if isinstance(exc, FatalProviderError) else "provider error"
+                logger.warning("LLM %s for %s: %s", kind, self.config.name, exc)
+                fallback_reason = f"{kind}: {exc}"
                 break
 
             self._telemetry.record_call(
@@ -161,6 +153,7 @@ class LLMAgent(Agent):
             except ParseValidationError as exc:
                 fallback_reason = f"invalid output: {exc.reason}"
                 if attempt + 1 < max_attempts:
+                    self._check_budget()
                     self._telemetry.record_retry()
                     messages.append(LLMMessage(role="assistant", content=response.content))
                     messages.append(
