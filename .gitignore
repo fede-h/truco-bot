@@ -44,3 +44,8 @@ experiments/*.yml
 
 # Execution logs
 logs/
+
+# Environment files
+.env
+.env.*
+!.env.example
