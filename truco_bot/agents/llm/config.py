@@ -16,6 +16,7 @@ class LLMAgentConfig:
     timeout_s: float = 30.0
     max_retries: int = 2
     max_calls: int | None = None
+    reasoning_effort: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

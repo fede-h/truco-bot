@@ -18,7 +18,12 @@ from truco_bot.agents.llm.providers import (
 )
 
 
-def _sample_request(*, model: str = "gpt-4o-mini", json_mode: bool = True) -> LLMRequest:
+def _sample_request(
+    *,
+    model: str = "gpt-4o-mini",
+    json_mode: bool = True,
+    reasoning_effort: str | None = None,
+) -> LLMRequest:
     return LLMRequest(
         model=model,
         messages=(
@@ -29,6 +34,7 @@ def _sample_request(*, model: str = "gpt-4o-mini", json_mode: bool = True) -> LL
         max_tokens=256,
         timeout_s=15.0,
         json_mode=json_mode,
+        reasoning_effort=reasoning_effort,
     )
 
 
@@ -86,7 +92,94 @@ class TestOpenAICompatAdapter:
         assert response.input_tokens == 120
         assert response.output_tokens == 24
         assert response.raw_model == "gpt-4o-mini-2024-07-18"
+        assert response.served_model == "gpt-4o-mini-2024-07-18"
+        assert response.cached_tokens is None
+        assert response.reasoning_tokens is None
+        assert response.reasoning_content is None
+        assert response.finish_reason is None
+        assert "reasoning_effort" not in captured["body"]
         assert response.latency_ms >= 0.0
+
+    def test_sends_reasoning_effort_and_extracts_reasoning_and_cache_telemetry(self) -> None:
+        captured: dict[str, Any] = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            captured["body"] = json.loads(request.content.decode("utf-8"))
+            return httpx.Response(
+                200,
+                json={
+                    "id": "chatcmpl-456",
+                    "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+                    "choices": [
+                        {
+                            "index": 0,
+                            "finish_reason": "stop",
+                            "message": {
+                                "role": "assistant",
+                                "content": '{"action": "ENVIDO", "reasoning": "33 points"}',
+                                "reasoning_content": "Let me calculate my envido score: 20+7+6=33.",
+                            },
+                        }
+                    ],
+                    "usage": {
+                        "prompt_tokens": 500,
+                        "completion_tokens": 140,
+                        "prompt_tokens_details": {"cached_tokens": 320},
+                        "completion_tokens_details": {"reasoning_tokens": 95},
+                    },
+                },
+            )
+
+        adapter = OpenAICompatAdapter(
+            base_url="https://api.example.com/v1",
+            api_key="sk-test",
+            transport=httpx.MockTransport(handler),
+        )
+        try:
+            response = adapter.complete(
+                _sample_request(
+                    model="deepseek-ai/DeepSeek-V4.1-Flash-1017",
+                    reasoning_effort="low",
+                )
+            )
+        finally:
+            adapter.close()
+
+        assert captured["body"]["reasoning_effort"] == "low"
+        assert response.content == '{"action": "ENVIDO", "reasoning": "33 points"}'
+        assert response.input_tokens == 500
+        assert response.output_tokens == 140
+        assert response.cached_tokens == 320
+        assert response.reasoning_tokens == 95
+        assert response.reasoning_content == "Let me calculate my envido score: 20+7+6=33."
+        assert response.finish_reason == "stop"
+        assert response.served_model == "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+        assert response.raw_model == "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+
+    def test_empty_content_with_finish_reason_length_raises_truncation_error(self) -> None:
+        resp = httpx.Response(
+            200,
+            json={
+                "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+                "choices": [
+                    {
+                        "index": 0,
+                        "finish_reason": "length",
+                        "message": {
+                            "role": "assistant",
+                            "content": "",
+                            "reasoning_content": "Thinking forever...",
+                        },
+                    }
+                ],
+            },
+        )
+        adapter = OpenAICompatAdapter(transport=httpx.MockTransport(lambda _: resp))
+        try:
+            with pytest.raises(LLMProviderError, match="finish_reason='length'"):
+                adapter.complete(_sample_request())
+        finally:
+            adapter.close()
 
     def test_keyless_ollama_omits_auth_header_and_json_mode_false_omits_response_format(
         self,

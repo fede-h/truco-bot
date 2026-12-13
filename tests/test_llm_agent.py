@@ -30,6 +30,7 @@ def _make_config(
     *,
     max_retries: int = 2,
     max_calls: int | None = None,
+    reasoning_effort: str | None = None,
 ) -> LLMAgentConfig:
     return LLMAgentConfig(
         name="test-llm",
@@ -41,6 +42,7 @@ def _make_config(
         timeout_s=10.0,
         max_retries=max_retries,
         max_calls=max_calls,
+        reasoning_effort=reasoning_effort,
     )
 
 
@@ -51,6 +53,11 @@ def _ok_response(
     input_tokens: int = 100,
     output_tokens: int = 25,
     latency_ms: float = 40.0,
+    cached_tokens: int | None = None,
+    reasoning_tokens: int | None = None,
+    reasoning_content: str | None = None,
+    finish_reason: str | None = None,
+    served_model: str | None = None,
 ) -> LLMResponse:
     return LLMResponse(
         content=json.dumps({"action": action, "reasoning": reasoning}),
@@ -58,6 +65,11 @@ def _ok_response(
         output_tokens=output_tokens,
         latency_ms=latency_ms,
         raw_model="gpt-4o-mini",
+        cached_tokens=cached_tokens,
+        reasoning_tokens=reasoning_tokens,
+        reasoning_content=reasoning_content,
+        finish_reason=finish_reason,
+        served_model=served_model,
     )
 
 
@@ -422,3 +434,186 @@ class TestLLMAgentBudgetGuardrail:
         snap = agent.telemetry.snapshot()
         assert snap.calls == 1
         assert snap.retry_count == 0
+
+
+class TestLLMAgentReasoningAndTurnTrace:
+    def test_forwards_reasoning_effort_and_emits_full_turn_trace(self) -> None:
+        state = _make_state()
+        provider = ScriptedProvider(
+            [
+                _ok_response(
+                    "ENVIDO",
+                    "33 envido is very strong",
+                    input_tokens=400,
+                    output_tokens=90,
+                    latency_ms=125.0,
+                    cached_tokens=250,
+                    reasoning_tokens=60,
+                    reasoning_content="Checking 7+6 Espadas = 33.",
+                    finish_reason="stop",
+                    served_model="gpt-4o-mini-served",
+                )
+            ]
+        )
+        traces: list[dict[str, object]] = []
+        agent = LLMAgent(
+            config=_make_config(reasoning_effort="low"),
+            provider=provider,
+            seed=42,
+            on_turn=traces.append,
+        )
+
+        assert agent.last_turn_trace is None
+        action = agent.act_from_state(state)
+
+        assert action == Action.ENVIDO
+        assert provider.requests[0].reasoning_effort == "low"
+
+        expected_trace = {
+            "agent_name": "test-llm",
+            "model": "gpt-4o-mini",
+            "served_model": "gpt-4o-mini-served",
+            "reasoning_effort": "low",
+            "action": "ENVIDO",
+            "parsed_reasoning": "33 envido is very strong",
+            "reasoning_content_chars": len("Checking 7+6 Espadas = 33."),
+            "input_tokens": 400,
+            "cached_tokens": 250,
+            "output_tokens": 90,
+            "reasoning_tokens": 60,
+            "latency_ms": 125.0,
+            "attempts": 1,
+            "retries": 0,
+            "fallback_used": False,
+            "fallback_reason": None,
+            "finish_reason": "stop",
+            "parse_errors": 0,
+            "provider_errors": 0,
+        }
+        assert agent.last_turn_trace == expected_trace
+        assert traces == [expected_trace]
+
+        snap = agent.telemetry.snapshot()
+        assert snap.cached_tokens == 250
+        assert snap.reasoning_tokens == 60
+        assert snap.parse_error_count == 0
+        assert snap.provider_error_count == 0
+        assert snap.truncation_count == 0
+
+    def test_turn_trace_accumulates_tokens_latency_and_errors_across_retries(self) -> None:
+        state = _make_state()
+        provider = ScriptedProvider(
+            [
+                TransientProviderError("HTTP 429"),
+                LLMResponse(
+                    content="not json",
+                    input_tokens=100,
+                    output_tokens=20,
+                    latency_ms=30.0,
+                    raw_model="m-v1",
+                    cached_tokens=40,
+                    reasoning_tokens=15,
+                    reasoning_content="first thought",
+                    finish_reason="length",
+                    served_model="served-v1",
+                ),
+                _ok_response(
+                    "PLAY_CARD_0",
+                    "Fixed response",
+                    input_tokens=150,
+                    output_tokens=35,
+                    latency_ms=50.0,
+                    cached_tokens=80,
+                    reasoning_tokens=25,
+                    reasoning_content="second thought!",
+                    finish_reason="stop",
+                    served_model="served-v2",
+                ),
+            ]
+        )
+        traces: list[dict[str, object]] = []
+        agent = LLMAgent(
+            config=_make_config(max_retries=2, reasoning_effort="medium"),
+            provider=provider,
+            seed=7,
+            sleep_fn=lambda _: None,
+            on_turn=traces.append,
+        )
+
+        action = agent.act_from_state(state)
+
+        assert action == Action.PLAY_CARD_0
+        assert len(traces) == 1
+        trace = agent.last_turn_trace
+        assert trace is not None
+        assert trace == traces[0]
+        assert trace["served_model"] == "served-v2"
+        assert trace["reasoning_effort"] == "medium"
+        assert trace["action"] == "PLAY_CARD_0"
+        assert trace["parsed_reasoning"] == "Fixed response"
+        assert trace["reasoning_content_chars"] == len("first thought") + len("second thought!")
+        assert trace["input_tokens"] == 250
+        assert trace["cached_tokens"] == 120
+        assert trace["output_tokens"] == 55
+        assert trace["reasoning_tokens"] == 40
+        assert trace["latency_ms"] >= 80.0
+        assert trace["attempts"] == 3
+        assert trace["retries"] == 2
+        assert trace["fallback_used"] is False
+        assert trace["fallback_reason"] is None
+        assert trace["finish_reason"] == "stop"
+        assert trace["parse_errors"] == 1
+        assert trace["provider_errors"] == 1
+
+        snap = agent.telemetry.snapshot()
+        assert snap.calls == 3
+        assert snap.input_tokens == 250
+        assert snap.cached_tokens == 120
+        assert snap.output_tokens == 55
+        assert snap.reasoning_tokens == 40
+        assert snap.parse_error_count == 1
+        assert snap.provider_error_count == 1
+        assert snap.truncation_count == 1
+
+    def test_truncation_provider_error_increments_truncation_count_and_traces_fallback(
+        self,
+    ) -> None:
+        state = _make_state()
+        provider = ScriptedProvider(
+            [
+                LLMProviderError(
+                    "OpenAI-compatible response truncated with empty content "
+                    "(finish_reason='length', max_tokens=128; likely exhausted budget)"
+                )
+            ]
+        )
+        traces: list[dict[str, object]] = []
+        agent = LLMAgent(
+            config=_make_config(max_retries=2),
+            provider=provider,
+            seed=5,
+            on_turn=traces.append,
+        )
+
+        action = agent.act_from_state(state)
+
+        assert action in get_legal_actions(state)
+        snap = agent.telemetry.snapshot()
+        assert snap.provider_error_count == 1
+        assert snap.truncation_count == 1
+        assert snap.parse_error_count == 0
+        assert snap.fallback_count == 1
+
+        trace = agent.last_turn_trace
+        assert trace is not None
+        assert trace == traces[0]
+        assert trace["action"] == action.name
+        assert trace["parsed_reasoning"] == ""
+        assert trace["fallback_used"] is True
+        assert trace["fallback_reason"] is not None
+        assert "finish_reason='length'" in trace["fallback_reason"]
+        assert trace["finish_reason"] == "length"
+        assert trace["attempts"] == 1
+        assert trace["retries"] == 0
+        assert trace["provider_errors"] == 1
+        assert trace["parse_errors"] == 0

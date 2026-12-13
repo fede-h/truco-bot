@@ -68,6 +68,7 @@ agents:
     timeout_s: 45.0
     max_retries: 3
     max_calls: 100
+    reasoning_effort: low
 """,
             encoding="utf-8",
         )
@@ -85,7 +86,50 @@ agents:
             timeout_s=45.0,
             max_retries=3,
             max_calls=100,
+            reasoning_effort="low",
         )
+
+    @pytest.mark.parametrize("bad_effort", ["", "   ", 123, True, ["low"]])
+    def test_raises_on_invalid_reasoning_effort_in_yaml(
+        self, tmp_path: Path, bad_effort: object
+    ) -> None:
+        cfg_file = tmp_path / "bad_effort.yaml"
+        raw_val = (
+            f'"{bad_effort}"'
+            if isinstance(bad_effort, str)
+            else ("true" if bad_effort is True else str(bad_effort))
+        )
+        cfg_file.write_text(
+            f"""\
+agents:
+  bad-bot:
+    provider: openai_compat
+    model: test-model
+    reasoning_effort: {raw_val}
+""",
+            encoding="utf-8",
+        )
+        with pytest.raises(ValueError, match="reasoning_effort"):
+            load_presets(cfg_file)
+
+    def test_allows_null_or_omitted_reasoning_effort_in_yaml(self, tmp_path: Path) -> None:
+        cfg_file = tmp_path / "null_effort.yaml"
+        cfg_file.write_text(
+            """\
+agents:
+  explicit-null:
+    provider: openai_compat
+    model: test-model
+    reasoning_effort: null
+  omitted:
+    provider: openai_compat
+    model: test-model
+""",
+            encoding="utf-8",
+        )
+        presets = load_presets(cfg_file)
+        assert presets["explicit-null"].reasoning_effort is None
+        assert presets["omitted"].reasoning_effort is None
 
     def test_raises_on_missing_explicit_config_file(self, tmp_path: Path) -> None:
         with pytest.raises(FileNotFoundError):
@@ -239,15 +283,18 @@ class TestResolveAndBuild:
             build_provider(presets["gemini-flash"], environ={})
 
     def test_create_llm_agent_applies_max_calls_and_seed(self) -> None:
+        traces: list[dict[str, object]] = []
         agent = create_llm_agent(
             "gpt-4o-mini",
             environ={"OPENAI_API_KEY": "sk-test"},
             max_calls=25,
             seed=42,
+            on_turn=traces.append,
         )
         assert isinstance(agent, LLMAgent)
         assert agent.config.name == "gpt-4o-mini"
         assert agent.config.max_calls == 25
+        assert agent.last_turn_trace is None
 
     def test_create_llm_agent_raises_on_unknown_spec(self) -> None:
         with pytest.raises(ValueError, match="Unknown LLM agent"):
