@@ -131,6 +131,8 @@ class LLMAgent(Agent):
                     delay = self._backoff_base_s * (2**attempt) + self._rng.uniform(
                         0.0, self._backoff_jitter_s
                     )
+                    if exc.retry_after_s is not None:
+                        delay = min(max(delay, exc.retry_after_s), 60.0)
                     self._sleep_fn(delay)
                     continue
                 break

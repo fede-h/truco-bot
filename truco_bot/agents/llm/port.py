@@ -38,6 +38,10 @@ class LLMProviderError(Exception):
 class TransientProviderError(LLMProviderError):
     """Retryable provider error (429, 5xx, network or read timeouts)."""
 
+    def __init__(self, message: str, *, retry_after_s: float | None = None) -> None:
+        self.retry_after_s = retry_after_s
+        super().__init__(message)
+
 
 class FatalProviderError(LLMProviderError):
     """Non-retryable provider error (400, 401, 403, 404, invalid config)."""
