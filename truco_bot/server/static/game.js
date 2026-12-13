@@ -78,6 +78,50 @@ function hideBubble(player) {
   el.classList.add("hidden");
 }
 
+function setBotThinking(thinking) {
+  const el = document.getElementById("bot-thinking");
+  if (!el) return;
+  if (thinking) {
+    el.classList.remove("hidden");
+  } else {
+    el.classList.add("hidden");
+  }
+}
+
+function clearBotReasoning() {
+  const panel = document.getElementById("bot-reasoning-panel");
+  const list = document.getElementById("bot-reasoning-list");
+  if (list) list.innerHTML = "";
+  if (panel) {
+    panel.open = false;
+    panel.classList.add("hidden");
+  }
+}
+
+function renderBotReasoning(entries) {
+  const panel = document.getElementById("bot-reasoning-panel");
+  const list = document.getElementById("bot-reasoning-list");
+  if (!panel || !list) return;
+  if (!Array.isArray(entries) || entries.length === 0) {
+    clearBotReasoning();
+    return;
+  }
+  list.innerHTML = "";
+  entries.forEach((entry) => {
+    const li = document.createElement("li");
+    li.className = "reasoning-item";
+    const meta = document.createElement("span");
+    meta.className = "reasoning-meta";
+    meta.textContent = `T${entry.trick} ${entry.action}: `;
+    const text = document.createTextNode(entry.reasoning || "");
+    li.appendChild(meta);
+    li.appendChild(text);
+    list.appendChild(li);
+  });
+  panel.open = false;
+  panel.classList.remove("hidden");
+}
+
 function syncPendingBotBubble(state) {
   if (!state) return;
   if (state.envido_pending && state.active_player === 0 && state.envido_chain && state.envido_chain.length > 0) {
@@ -249,7 +293,13 @@ function connectWebSocket(bot, targetScore) {
       startBtn.textContent = "JUGAR";
     }
     const msg = JSON.parse(event.data);
+    if (msg.type === "bot_thinking") {
+      setBotThinking(Boolean(msg.thinking));
+      return;
+    }
     if (msg.type === "error") {
+      setBotThinking(false);
+      clearBotReasoning();
       console.error("Server error:", msg.message);
       const errEl = document.getElementById("menu-error");
       if (errEl) {
@@ -267,8 +317,10 @@ function connectWebSocket(bot, targetScore) {
       await processEvents(msg.events, prevState, msg.state || prevState);
     }
     if (msg.type === "state") {
-      await renderState(msg.state);
+      await renderState(msg.state, msg.bot_reasoning || []);
     } else if (msg.type === "match_over") {
+      setBotThinking(false);
+      renderBotReasoning(msg.bot_reasoning || []);
       showMatchOver(msg.winner, msg.final_score);
     }
   };
@@ -375,17 +427,19 @@ function renderBoard(state) {
   });
 }
 
-async function renderState(state) {
+async function renderState(state, botReasoning = []) {
   currentState = state;
   renderBoard(state);
   syncPendingBotBubble(state);
 
   if (state.is_match_done) {
+    renderBotReasoning(botReasoning);
     showMatchOver(state.match_winner, state.match_score);
     return;
   }
 
   if (state.is_hand_done) {
+    renderBotReasoning(botReasoning);
     if (
       state.hand_winner !== null &&
       state.hand_winner !== undefined &&
@@ -393,12 +447,33 @@ async function renderState(state) {
     ) {
       showBubble(state.hand_winner, `+${state.hand_points_won}`, 2000);
     }
+    if (Array.isArray(botReasoning) && botReasoning.length > 0) {
+      const actionBar = document.getElementById("action-bar");
+      if (actionBar) {
+        actionBar.innerHTML = "";
+        const nextBtn = document.createElement("button");
+        nextBtn.className = "btn-action";
+        nextBtn.textContent = "Siguiente Mano";
+        nextBtn.onclick = () => {
+          clearBotReasoning();
+          hideBubble(0);
+          hideBubble(1);
+          if (ws && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: "next_hand" }));
+          }
+        };
+        actionBar.appendChild(nextBtn);
+      }
+      return;
+    }
     await sleep(2000);
     hideBubble(0);
     hideBubble(1);
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({ type: "next_hand" }));
     }
+  } else {
+    clearBotReasoning();
   }
 }
 
@@ -416,17 +491,23 @@ document.getElementById("start-btn").onclick = () => {
     startBtn.textContent = "CARGANDO...";
   }
   document.getElementById("match-over-overlay").classList.add("hidden");
+  setBotThinking(false);
+  clearBotReasoning();
   connectWebSocket(bot, targetScore);
 };
 
 document.getElementById("revancha-btn").onclick = () => {
   document.getElementById("match-over-overlay").classList.add("hidden");
+  setBotThinking(false);
+  clearBotReasoning();
   if (ws) ws.close();
   connectWebSocket(currentBot, currentTargetScore);
 };
 
 document.getElementById("menu-btn").onclick = () => {
   document.getElementById("match-over-overlay").classList.add("hidden");
+  setBotThinking(false);
+  clearBotReasoning();
   document.getElementById("table-screen").classList.add("hidden");
   document.getElementById("menu-screen").classList.remove("hidden");
   if (ws) ws.close();

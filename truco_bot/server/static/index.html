@@ -43,6 +43,7 @@
       </div>
 
       <!-- BOT HAND -->
+      <div id="bot-thinking" class="bot-thinking hidden" aria-live="polite">Bot is thinking...</div>
       <div id="bot-bubble" class="speech-bubble hidden"></div>
       <div id="bot-hand" class="cards-row"></div>
 
@@ -67,6 +68,12 @@
       <!-- HUMAN HAND -->
       <div id="human-bubble" class="speech-bubble hidden"></div>
       <div id="human-hand" class="cards-row"></div>
+
+      <!-- POST-HAND BOT REASONING -->
+      <details id="bot-reasoning-panel" class="reasoning-panel hidden">
+        <summary>Bot Reasoning (Last Hand)</summary>
+        <ul id="bot-reasoning-list" class="reasoning-list"></ul>
+      </details>
 
       <!-- ACTION BAR -->
       <div id="action-bar"></div>

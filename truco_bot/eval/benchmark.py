@@ -30,6 +30,7 @@ def load_agent(
     agent_name: str,
     checkpoint_path: str | Path | None = None,
     seed: int | None = None,
+    max_calls: int | None = None,
 ) -> Agent:
     """Load an agent by name, optionally restoring from a checkpoint."""
 
@@ -49,6 +50,10 @@ def load_agent(
             return NativeCFRAgent(seed=seed)
         raise ValueError(f"Unknown agent or missing checkpoint: {agent_name}")
     else:
+        from truco_bot.agents.llm.registry import create_llm_agent, resolve_agent_config
+
+        if resolve_agent_config(agent_name) is not None:
+            return create_llm_agent(agent_name, max_calls=max_calls, seed=seed)
         raise ValueError(f"Unknown agent: {agent_name}")
 
 

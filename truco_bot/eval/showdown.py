@@ -1,5 +1,6 @@
 """Showdown runner for head-to-head bot evaluation."""
 
+import dataclasses
 import random
 import time
 from collections.abc import Callable
@@ -21,6 +22,61 @@ def _seed_agent(agent: Any, s: int) -> None:
         agent.seed(s)
 
 
+def _snapshot_telemetry(agent: Any) -> dict[str, int | float] | None:
+    telemetry = getattr(agent, "telemetry", None)
+    snapshot_fn = getattr(telemetry, "snapshot", None)
+    if callable(snapshot_fn):
+        return snapshot_fn().to_dict()
+    return None
+
+
+def _merge_telemetry(
+    first: dict[str, int | float],
+    second: dict[str, int | float],
+) -> dict[str, int | float]:
+    calls = int(first["calls"]) + int(second["calls"])
+    input_tokens = int(first["input_tokens"]) + int(second["input_tokens"])
+    output_tokens = int(first["output_tokens"]) + int(second["output_tokens"])
+    total_latency_ms = float(first["total_latency_ms"]) + float(second["total_latency_ms"])
+    retry_count = int(first["retry_count"]) + int(second["retry_count"])
+    fallback_count = int(first["fallback_count"]) + int(second["fallback_count"])
+    mean_latency_ms = total_latency_ms / calls if calls > 0 else 0.0
+    denom = max(calls - retry_count, fallback_count)
+    fallback_rate = fallback_count / denom if denom > 0 else 0.0
+    return {
+        "calls": calls,
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "total_latency_ms": total_latency_ms,
+        "mean_latency_ms": mean_latency_ms,
+        "retry_count": retry_count,
+        "fallback_count": fallback_count,
+        "fallback_rate": fallback_rate,
+    }
+
+
+def _collect_llm_telemetry(
+    cand_name: str,
+    cand_agent: Agent,
+    opp_name: str,
+    opp_agent: Agent,
+) -> dict[str, dict[str, int | float]]:
+    telemetry: dict[str, dict[str, int | float]] = {}
+    cand_snap = _snapshot_telemetry(cand_agent)
+    if cand_snap is not None:
+        telemetry[cand_name] = cand_snap
+
+    if opp_agent is not cand_agent:
+        opp_snap = _snapshot_telemetry(opp_agent)
+        if opp_snap is not None:
+            if opp_name in telemetry:
+                telemetry[opp_name] = _merge_telemetry(telemetry[opp_name], opp_snap)
+            else:
+                telemetry[opp_name] = opp_snap
+
+    return telemetry
+
+
 class ShowdownRunner:
     """Runs head-to-head duplicate matches between a candidate and benchmark opponents"""
 
@@ -32,11 +88,31 @@ class ShowdownRunner:
         else:
             self.agent_loader = agent_loader
 
-    def _load(self, name: str) -> Agent:
-        try:
-            return self.agent_loader(name)
-        except TypeError:
-            return self.agent_loader(name, None)
+    def _load(self, name: str, *, max_calls: int | None = None) -> Agent:
+        agent: Agent
+        if max_calls is not None:
+            try:
+                agent = self.agent_loader(name, max_calls=max_calls)
+            except TypeError:
+                try:
+                    agent = self.agent_loader(name)
+                except TypeError:
+                    agent = self.agent_loader(name, None)
+        else:
+            try:
+                agent = self.agent_loader(name)
+            except TypeError:
+                agent = self.agent_loader(name, None)
+
+        cfg = getattr(agent, "config", None)
+        if (
+            max_calls is not None
+            and dataclasses.is_dataclass(cfg)
+            and hasattr(cfg, "max_calls")
+            and cfg.max_calls != max_calls
+        ):
+            agent.config = dataclasses.replace(cfg, max_calls=max_calls)
+        return agent
 
     def _run_single_match(
         self,
@@ -83,8 +159,8 @@ class ShowdownRunner:
         env = TrucoHandEnv()
 
         for opp_name in config.opponents:
-            cand_agent = self._load(config.candidate)
-            opp_agent = self._load(opp_name)
+            cand_agent = self._load(config.candidate, max_calls=config.max_calls)
+            opp_agent = self._load(opp_name, max_calls=config.max_calls)
 
             wins = 0
             losses = 0
@@ -153,7 +229,7 @@ class ShowdownRunner:
                 else 0.0
             )
 
-            results[opp_name] = {
+            matchup_result: dict[str, Any] = {
                 "wins": wins,
                 "losses": losses,
                 "draws": draws,
@@ -163,5 +239,12 @@ class ShowdownRunner:
                 "bluff_frequency": bluff_frequency,
                 "avg_time_ms": avg_time_ms,
             }
+            llm_telemetry = _collect_llm_telemetry(
+                config.candidate, cand_agent, opp_name, opp_agent
+            )
+            if llm_telemetry:
+                matchup_result["llm_telemetry"] = llm_telemetry
+
+            results[opp_name] = matchup_result
 
         return results

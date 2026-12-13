@@ -1,4 +1,7 @@
+import asyncio
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
@@ -9,6 +12,47 @@ from truco_bot.server.controller import MatchSession, discover_agents
 app = FastAPI(title="Truco Bot API")
 static_dir = Path(__file__).parent / "static"
 app.mount("/static", StaticFiles(directory=static_dir), name="static")
+
+
+def _build_state_payload(session: MatchSession) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "type": "state",
+        "state": session.get_view(player=0),
+        "events": session.pop_events(),
+    }
+    if session.is_hand_done:
+        payload["bot_reasoning"] = session.last_hand_reasoning
+    return payload
+
+
+def _build_match_over_payload(session: MatchSession) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "type": "match_over",
+        "winner": session.match_winner,
+        "final_score": [
+            session.match.state.match_score_p0,
+            session.match.state.match_score_p1,
+        ],
+        "events": session.pop_events(),
+    }
+    if session.is_hand_done:
+        payload["bot_reasoning"] = session.last_hand_reasoning
+    return payload
+
+
+async def _run_bot_turn(
+    websocket: WebSocket,
+    session: MatchSession,
+    fn: Callable[[], Any],
+) -> None:
+    emit_thinking = session.has_llm_agent
+    if emit_thinking:
+        await websocket.send_json({"type": "bot_thinking", "thinking": True})
+    try:
+        await asyncio.to_thread(fn)
+    finally:
+        if emit_thinking:
+            await websocket.send_json({"type": "bot_thinking", "thinking": False})
 
 
 @app.middleware("http")
@@ -47,7 +91,8 @@ async def websocket_play(websocket: WebSocket) -> None:
                 simulate_delay = data.get("simulate_delay", True)
                 seed = data.get("seed")
 
-                session = MatchSession(
+                session = await asyncio.to_thread(
+                    MatchSession,
                     mode=mode,
                     bot_name=bot,
                     bot_1=bot_1,
@@ -56,81 +101,49 @@ async def websocket_play(websocket: WebSocket) -> None:
                     seed=seed,
                 )
 
-                await websocket.send_json(
-                    {
-                        "type": "state",
-                        "state": session.get_view(player=0),
-                        "events": session.pop_events(),
-                    }
-                )
+                await websocket.send_json(_build_state_payload(session))
 
             elif msg_type == "action":
                 if session is None:
                     await websocket.send_json({"type": "error", "message": "Session not started"})
                     continue
 
-                session.step_action(data["action"])
-                if session.is_match_done:
-                    await websocket.send_json(
-                        {
-                            "type": "match_over",
-                            "winner": session.match_winner,
-                            "final_score": [
-                                session.match.state.match_score_p0,
-                                session.match.state.match_score_p1,
-                            ],
-                            "events": session.pop_events(),
-                        }
-                    )
+                if session.mode == "human_vs_bot":
+                    session.apply_human_action(data["action"])
+                    if session.needs_bot_turn:
+                        await _run_bot_turn(websocket, session, session.advance_bot)
                 else:
-                    await websocket.send_json(
-                        {
-                            "type": "state",
-                            "state": session.get_view(player=0),
-                            "events": session.pop_events(),
-                        }
-                    )
+                    await asyncio.to_thread(session.step_action, data["action"])
+
+                if session.is_match_done:
+                    await websocket.send_json(_build_match_over_payload(session))
+                else:
+                    await websocket.send_json(_build_state_payload(session))
 
             elif msg_type == "next_hand":
                 if session is None:
                     await websocket.send_json({"type": "error", "message": "Session not started"})
                     continue
 
-                session.next_hand()
-                await websocket.send_json(
-                    {
-                        "type": "state",
-                        "state": session.get_view(player=0),
-                        "events": session.pop_events(),
-                    }
-                )
+                if session.mode == "human_vs_bot":
+                    session.deal_next_hand()
+                    if session.needs_bot_turn:
+                        await _run_bot_turn(websocket, session, session.advance_bot)
+                else:
+                    await asyncio.to_thread(session.next_hand)
+
+                await websocket.send_json(_build_state_payload(session))
 
             elif msg_type == "step_bot":
                 if session is None:
                     await websocket.send_json({"type": "error", "message": "Session not started"})
                     continue
 
-                session.step_bot()
+                await _run_bot_turn(websocket, session, session.step_bot)
                 if session.is_match_done:
-                    await websocket.send_json(
-                        {
-                            "type": "match_over",
-                            "winner": session.match_winner,
-                            "final_score": [
-                                session.match.state.match_score_p0,
-                                session.match.state.match_score_p1,
-                            ],
-                            "events": session.pop_events(),
-                        }
-                    )
+                    await websocket.send_json(_build_match_over_payload(session))
                 else:
-                    await websocket.send_json(
-                        {
-                            "type": "state",
-                            "state": session.get_view(player=0),
-                            "events": session.pop_events(),
-                        }
-                    )
+                    await websocket.send_json(_build_state_payload(session))
 
             else:
                 await websocket.send_json(
