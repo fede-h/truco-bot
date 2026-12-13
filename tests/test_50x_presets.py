@@ -1,6 +1,7 @@
-from pathlib import Path
 import yaml
-from truco_bot.agents.llm.registry import load_presets, DEFAULT_CONFIG_PATH
+
+from truco_bot.agents.llm.registry import DEFAULT_CONFIG_PATH, load_presets
+
 
 def test_50x_presets_and_gitignore() -> None:
     presets = load_presets()
@@ -30,7 +31,7 @@ def test_50x_presets_and_gitignore() -> None:
         
         assert raw_cfg.get("reasoning_effort") == "medium"
         if hasattr(cfg, "reasoning_effort"):
-            assert getattr(cfg, "reasoning_effort") == "medium"
+            assert cfg.reasoning_effort == "medium"
 
     gitignore_path = DEFAULT_CONFIG_PATH.parent.parent / ".gitignore"
     gitignore_content = gitignore_path.read_text(encoding="utf-8")
