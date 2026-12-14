@@ -40,6 +40,19 @@ def _merge_telemetry(
     total_latency_ms = float(first["total_latency_ms"]) + float(second["total_latency_ms"])
     retry_count = int(first["retry_count"]) + int(second["retry_count"])
     fallback_count = int(first["fallback_count"]) + int(second["fallback_count"])
+    cached_tokens = int(first.get("cached_tokens", 0)) + int(second.get("cached_tokens", 0))
+    reasoning_tokens = int(first.get("reasoning_tokens", 0)) + int(
+        second.get("reasoning_tokens", 0)
+    )
+    parse_error_count = int(first.get("parse_error_count", 0)) + int(
+        second.get("parse_error_count", 0)
+    )
+    provider_error_count = int(first.get("provider_error_count", 0)) + int(
+        second.get("provider_error_count", 0)
+    )
+    truncation_count = int(first.get("truncation_count", 0)) + int(
+        second.get("truncation_count", 0)
+    )
     mean_latency_ms = total_latency_ms / calls if calls > 0 else 0.0
     denom = max(calls - retry_count, fallback_count)
     fallback_rate = fallback_count / denom if denom > 0 else 0.0
@@ -52,6 +65,11 @@ def _merge_telemetry(
         "retry_count": retry_count,
         "fallback_count": fallback_count,
         "fallback_rate": fallback_rate,
+        "cached_tokens": cached_tokens,
+        "reasoning_tokens": reasoning_tokens,
+        "parse_error_count": parse_error_count,
+        "provider_error_count": provider_error_count,
+        "truncation_count": truncation_count,
     }
 
 

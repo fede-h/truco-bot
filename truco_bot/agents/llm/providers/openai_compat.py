@@ -39,6 +39,8 @@ class OpenAICompatAdapter:
         }
         if request.json_mode:
             payload["response_format"] = {"type": "json_object"}
+        if request.reasoning_effort is not None:
+            payload["reasoning_effort"] = request.reasoning_effort
 
         data, latency_ms = post_json(
             self._client,
@@ -54,7 +56,12 @@ class OpenAICompatAdapter:
         first = choices[0]
         message = first.get("message") if isinstance(first, dict) else None
         content = message.get("content") if isinstance(message, dict) else None
-        finish_reason = first.get("finish_reason") if isinstance(first, dict) else None
+        reasoning_content = (
+            optional_str(message.get("reasoning_content")) if isinstance(message, dict) else None
+        )
+        finish_reason = (
+            optional_str(first.get("finish_reason")) if isinstance(first, dict) else None
+        )
         if not isinstance(content, str) or not content.strip():
             if finish_reason == "length":
                 raise LLMProviderError(
@@ -66,12 +73,24 @@ class OpenAICompatAdapter:
 
         usage = data.get("usage")
         usage_dict = usage if isinstance(usage, dict) else {}
+        prompt_details = usage_dict.get("prompt_tokens_details")
+        prompt_details_dict = prompt_details if isinstance(prompt_details, dict) else {}
+        completion_details = usage_dict.get("completion_tokens_details")
+        completion_details_dict = (
+            completion_details if isinstance(completion_details, dict) else {}
+        )
+        served_model = optional_str(data.get("model"))
         return LLMResponse(
             content=content,
             input_tokens=optional_int(usage_dict.get("prompt_tokens")),
             output_tokens=optional_int(usage_dict.get("completion_tokens")),
             latency_ms=latency_ms,
-            raw_model=optional_str(data.get("model")),
+            raw_model=served_model,
+            cached_tokens=optional_int(prompt_details_dict.get("cached_tokens")),
+            reasoning_tokens=optional_int(completion_details_dict.get("reasoning_tokens")),
+            reasoning_content=reasoning_content,
+            finish_reason=finish_reason,
+            served_model=served_model,
         )
 
     def close(self) -> None:

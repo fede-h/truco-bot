@@ -29,6 +29,17 @@ agents:
     api_key_env: FIFTYX_API_KEY
     base_url: https://api.ai.50x.energy/v1
     temperature: 0.2
+    timeout_s: 120.0
+    reasoning_effort: medium
+
+  50x-qwen3.8-27b-bf16:
+    provider: openai_compat
+    model: qwen3.8-27b-bf16
+    api_key_env: FIFTYX_API_KEY
+    base_url: https://api.ai.50x.energy/v1
+    temperature: 0.2
+    timeout_s: 120.0
+    reasoning_effort: medium
 
   50x-deepseek-v4.1-flash:
     provider: openai_compat
@@ -36,7 +47,8 @@ agents:
     api_key_env: FIFTYX_API_KEY
     base_url: https://api.ai.50x.energy/v1
     temperature: 0.2
-    timeout_s: 90.0
+    timeout_s: 120.0
+    reasoning_effort: medium
 
   50x-glm-5.3-flash:
     provider: openai_compat
@@ -44,4 +56,14 @@ agents:
     api_key_env: FIFTYX_API_KEY
     base_url: https://api.ai.50x.energy/v1
     temperature: 0.2
-    timeout_s: 90.0
+    timeout_s: 120.0
+    reasoning_effort: medium
+
+  50x-glm-5.3:
+    provider: openai_compat
+    model: zai-org/GLM-5.3
+    api_key_env: FIFTYX_API_KEY
+    base_url: https://api.ai.50x.energy/v1
+    temperature: 0.2
+    timeout_s: 120.0
+    reasoning_effort: medium

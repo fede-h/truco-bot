@@ -16,6 +16,7 @@ class LLMRequest:
     max_tokens: int
     timeout_s: float
     json_mode: bool = True
+    reasoning_effort: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,6 +26,11 @@ class LLMResponse:
     output_tokens: int | None
     latency_ms: float
     raw_model: str | None = None
+    cached_tokens: int | None = None
+    reasoning_tokens: int | None = None
+    reasoning_content: str | None = None
+    finish_reason: str | None = None
+    served_model: str | None = None
 
 
 class LLMProvider(Protocol):
@@ -37,6 +43,10 @@ class LLMProviderError(Exception):
 
 class TransientProviderError(LLMProviderError):
     """Retryable provider error (429, 5xx, network or read timeouts)."""
+
+    def __init__(self, message: str, *, retry_after_s: float | None = None) -> None:
+        self.retry_after_s = retry_after_s
+        super().__init__(message)
 
 
 class FatalProviderError(LLMProviderError):

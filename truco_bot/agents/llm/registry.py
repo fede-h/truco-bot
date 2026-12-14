@@ -2,9 +2,9 @@
 
 import dataclasses
 import os
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Literal, cast
+from typing import Any, Literal, cast
 
 import yaml
 
@@ -68,6 +68,14 @@ def load_presets(config_path: Path | None = None) -> dict[str, LLMAgentConfig]:
         if api_key_env is not None and not isinstance(api_key_env, str):
             raise ValueError(f"Preset {name!r} 'api_key_env' must be a string or null")
 
+        reasoning_effort = entry.get("reasoning_effort")
+        if reasoning_effort is not None:
+            if not isinstance(reasoning_effort, str) or not reasoning_effort.strip():
+                raise ValueError(
+                    f"Preset {name!r} 'reasoning_effort' must be a non-empty string or null"
+                )
+            reasoning_effort = reasoning_effort.strip()
+
         presets[name] = LLMAgentConfig(
             name=name,
             provider=provider,
@@ -79,6 +87,7 @@ def load_presets(config_path: Path | None = None) -> dict[str, LLMAgentConfig]:
             timeout_s=float(entry.get("timeout_s", 30.0)),
             max_retries=int(entry.get("max_retries", 2)),
             max_calls=int(entry["max_calls"]) if entry.get("max_calls") is not None else None,
+            reasoning_effort=reasoning_effort,
         )
 
     return presets
@@ -189,6 +198,7 @@ def create_llm_agent(
     environ: Mapping[str, str] | None = None,
     max_calls: int | None = None,
     seed: int | None = None,
+    on_turn: Callable[[dict[str, Any]], None] | None = None,
 ) -> LLMAgent:
     """Resolve a preset or ad-hoc spec and build a ready-to-use LLMAgent."""
     config = resolve_agent_config(spec, config_path=config_path)
@@ -197,4 +207,4 @@ def create_llm_agent(
     if max_calls is not None:
         config = dataclasses.replace(config, max_calls=max_calls)
     provider = build_provider(config, environ=environ)
-    return LLMAgent(config=config, provider=provider, seed=seed)
+    return LLMAgent(config=config, provider=provider, seed=seed, on_turn=on_turn)

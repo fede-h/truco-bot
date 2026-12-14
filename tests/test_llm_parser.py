@@ -33,6 +33,7 @@ class TestConfigContracts:
         assert cfg.timeout_s == 30.0
         assert cfg.max_retries == 2
         assert cfg.max_calls is None
+        assert cfg.reasoning_effort is None
 
         with pytest.raises(FrozenInstanceError):
             cfg.temperature = 0.9  # type: ignore[misc]
@@ -79,6 +80,7 @@ class TestPortContracts:
             timeout_s=30.0,
         )
         assert req.json_mode is True
+        assert req.reasoning_effort is None
 
         resp = LLMResponse(
             content='{"action": "PLAY_CARD_0", "reasoning": "strongest"}',
@@ -87,6 +89,11 @@ class TestPortContracts:
             latency_ms=150.5,
         )
         assert resp.raw_model is None
+        assert resp.cached_tokens is None
+        assert resp.reasoning_tokens is None
+        assert resp.reasoning_content is None
+        assert resp.finish_reason is None
+        assert resp.served_model is None
 
     def test_provider_protocol_structural_conformance(self) -> None:
         class FakeProvider:
@@ -230,6 +237,11 @@ class TestTelemetryTracker:
             "retry_count": 0,
             "fallback_count": 0,
             "fallback_rate": 0.0,
+            "cached_tokens": 0,
+            "reasoning_tokens": 0,
+            "parse_error_count": 0,
+            "provider_error_count": 0,
+            "truncation_count": 0,
         }
 
     def test_aggregates_calls_tokens_latency_retries_and_decisions(self) -> None:
@@ -275,8 +287,16 @@ class TestTelemetryTracker:
 
     def test_reset_clears_all_counters(self) -> None:
         tracker = TelemetryTracker()
-        tracker.record_call(input_tokens=10, output_tokens=5, latency_ms=12.5)
+        tracker.record_call(
+            input_tokens=10,
+            output_tokens=5,
+            latency_ms=12.5,
+            cached_tokens=4,
+            reasoning_tokens=3,
+        )
         tracker.record_retry()
+        tracker.record_parse_error()
+        tracker.record_provider_error(truncated=True)
         tracker.record_decision(used_fallback=True)
 
         tracker.reset()
@@ -284,8 +304,41 @@ class TestTelemetryTracker:
         assert snap.calls == 0
         assert snap.input_tokens == 0
         assert snap.output_tokens == 0
+        assert snap.cached_tokens == 0
+        assert snap.reasoning_tokens == 0
         assert snap.total_latency_ms == 0.0
         assert snap.mean_latency_ms == 0.0
         assert snap.retry_count == 0
         assert snap.fallback_count == 0
         assert snap.fallback_rate == 0.0
+        assert snap.parse_error_count == 0
+        assert snap.provider_error_count == 0
+        assert snap.truncation_count == 0
+
+    def test_tracks_cached_reasoning_tokens_and_error_counts(self) -> None:
+        tracker = TelemetryTracker()
+        tracker.record_call(
+            input_tokens=200,
+            output_tokens=60,
+            latency_ms=100.0,
+            cached_tokens=150,
+            reasoning_tokens=40,
+        )
+        tracker.record_call(
+            input_tokens=180,
+            output_tokens=50,
+            latency_ms=120.0,
+            cached_tokens=None,
+            reasoning_tokens=25,
+        )
+        tracker.record_parse_error()
+        tracker.record_provider_error(truncated=False)
+        tracker.record_provider_error(truncated=True)
+        tracker.record_truncation()
+
+        snap = tracker.snapshot()
+        assert snap.cached_tokens == 150
+        assert snap.reasoning_tokens == 65
+        assert snap.parse_error_count == 1
+        assert snap.provider_error_count == 2
+        assert snap.truncation_count == 2

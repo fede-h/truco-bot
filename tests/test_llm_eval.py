@@ -13,7 +13,7 @@ from truco_bot.agents.llm.port import BudgetExceededError, LLMRequest, LLMRespon
 from truco_bot.eval.benchmark import load_agent
 from truco_bot.eval.config import ShowdownConfig
 from truco_bot.eval.runner import format_showdown_summary
-from truco_bot.eval.showdown import ShowdownRunner
+from truco_bot.eval.showdown import ShowdownRunner, _merge_telemetry
 
 
 class TestShowdownConfigMaxCalls:
@@ -99,11 +99,15 @@ class _DeterministicFakeProvider:
         *,
         input_tokens: int = 100,
         output_tokens: int = 20,
+        cached_tokens: int | None = None,
+        reasoning_tokens: int | None = None,
         latency_ms: float = 12.5,
         malformed_call_indices: set[int] | None = None,
     ) -> None:
         self.input_tokens = input_tokens
         self.output_tokens = output_tokens
+        self.cached_tokens = cached_tokens
+        self.reasoning_tokens = reasoning_tokens
         self.latency_ms = latency_ms
         self.malformed_call_indices = malformed_call_indices or set()
         self.call_count = 0
@@ -134,6 +138,8 @@ class _DeterministicFakeProvider:
             output_tokens=self.output_tokens,
             latency_ms=self.latency_ms,
             raw_model=request.model,
+            cached_tokens=self.cached_tokens,
+            reasoning_tokens=self.reasoning_tokens,
         )
 
 
@@ -177,6 +183,8 @@ class TestShowdownLLMIntegration:
         provider = _DeterministicFakeProvider(
             input_tokens=80,
             output_tokens=15,
+            cached_tokens=30,
+            reasoning_tokens=10,
             latency_ms=10.0,
             malformed_call_indices={0, 2, 3},
         )
@@ -213,8 +221,13 @@ class TestShowdownLLMIntegration:
         assert snap["calls"] >= 4
         assert snap["input_tokens"] == provider.call_count * 80
         assert snap["output_tokens"] == provider.call_count * 15
+        assert snap["cached_tokens"] == provider.call_count * 30
+        assert snap["reasoning_tokens"] == provider.call_count * 10
         assert snap["mean_latency_ms"] == pytest.approx(10.0)
         assert snap["retry_count"] == 2  # call 0 retry + call 2 retry
+        assert snap["parse_error_count"] == 3  # calls 0, 2, 3 malformed
+        assert snap["provider_error_count"] == 0
+        assert snap["truncation_count"] == 0
         assert snap["fallback_count"] == 1  # calls 2 & 3 exhausted -> 1 fallback
         assert 0.0 < snap["fallback_rate"] <= 1.0
 
@@ -321,3 +334,69 @@ class TestShowdownSummaryFormatting:
         assert "Showdown Results for heuristic" in summary
         assert "random" in summary
         assert "[LLM:" not in summary
+
+
+class TestMergeTelemetry:
+    def test_merges_full_telemetry_counters_including_new_fields(self) -> None:
+        first = {
+            "calls": 3,
+            "input_tokens": 300,
+            "output_tokens": 60,
+            "total_latency_ms": 150.0,
+            "mean_latency_ms": 50.0,
+            "retry_count": 1,
+            "fallback_count": 0,
+            "fallback_rate": 0.0,
+            "cached_tokens": 120,
+            "reasoning_tokens": 40,
+            "parse_error_count": 1,
+            "provider_error_count": 0,
+            "truncation_count": 0,
+        }
+        second = {
+            "calls": 2,
+            "input_tokens": 200,
+            "output_tokens": 40,
+            "total_latency_ms": 100.0,
+            "mean_latency_ms": 50.0,
+            "retry_count": 0,
+            "fallback_count": 1,
+            "fallback_rate": 0.5,
+            "cached_tokens": 80,
+            "reasoning_tokens": 25,
+            "parse_error_count": 0,
+            "provider_error_count": 1,
+            "truncation_count": 1,
+        }
+        merged = _merge_telemetry(first, second)
+        assert merged["calls"] == 5
+        assert merged["input_tokens"] == 500
+        assert merged["output_tokens"] == 100
+        assert merged["cached_tokens"] == 200
+        assert merged["reasoning_tokens"] == 65
+        assert merged["total_latency_ms"] == pytest.approx(250.0)
+        assert merged["mean_latency_ms"] == pytest.approx(50.0)
+        assert merged["retry_count"] == 1
+        assert merged["fallback_count"] == 1
+        assert merged["fallback_rate"] == pytest.approx(0.25)
+        assert merged["parse_error_count"] == 1
+        assert merged["provider_error_count"] == 1
+        assert merged["truncation_count"] == 1
+
+    def test_merges_legacy_telemetry_dicts_missing_new_fields(self) -> None:
+        legacy = {
+            "calls": 2,
+            "input_tokens": 100,
+            "output_tokens": 20,
+            "total_latency_ms": 80.0,
+            "mean_latency_ms": 40.0,
+            "retry_count": 0,
+            "fallback_count": 0,
+            "fallback_rate": 0.0,
+        }
+        merged = _merge_telemetry(legacy, legacy)
+        assert merged["cached_tokens"] == 0
+        assert merged["reasoning_tokens"] == 0
+        assert merged["parse_error_count"] == 0
+        assert merged["provider_error_count"] == 0
+        assert merged["truncation_count"] == 0
