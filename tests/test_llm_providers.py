@@ -172,14 +172,80 @@ class TestOpenAICompatAdapter:
                         },
                     }
                 ],
+                "usage": {
+                    "prompt_tokens": 512,
+                    "completion_tokens": 128,
+                    "prompt_tokens_details": {"cached_tokens": 256},
+                    "completion_tokens_details": {"reasoning_tokens": 128},
+                },
             },
         )
         adapter = OpenAICompatAdapter(transport=httpx.MockTransport(lambda _: resp))
         try:
-            with pytest.raises(LLMProviderError, match="finish_reason='length'"):
+            with pytest.raises(LLMProviderError, match="finish_reason='length'") as exc_info:
                 adapter.complete(_sample_request())
         finally:
             adapter.close()
+
+        partial = exc_info.value.partial_response
+        assert partial is not None
+        assert partial.content == ""
+        assert partial.input_tokens == 512
+        assert partial.cached_tokens == 256
+        assert partial.output_tokens == 128
+        assert partial.reasoning_tokens == 128
+        assert partial.reasoning_content == "Thinking forever..."
+        assert partial.finish_reason == "length"
+        assert partial.served_model == "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+        assert partial.raw_model == "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+        assert partial.latency_ms >= 0.0
+
+    @pytest.mark.parametrize("raw_content", [None, "", "   ", 123])
+    def test_empty_content_non_length_preserves_usage_in_partial_response(
+        self, raw_content: Any
+    ) -> None:
+        resp = httpx.Response(
+            200,
+            json={
+                "model": "qwen3.8-27b",
+                "choices": [
+                    {
+                        "index": 0,
+                        "finish_reason": "stop",
+                        "message": {
+                            "role": "assistant",
+                            "content": raw_content,
+                            "reasoning_content": "Short thought",
+                        },
+                    }
+                ],
+                "usage": {
+                    "prompt_tokens": 300,
+                    "completion_tokens": 45,
+                    "prompt_tokens_details": {"cached_tokens": 120},
+                    "completion_tokens_details": {"reasoning_tokens": 40},
+                },
+            },
+        )
+        adapter = OpenAICompatAdapter(transport=httpx.MockTransport(lambda _: resp))
+        try:
+            with pytest.raises(LLMProviderError, match="missing message content") as exc_info:
+                adapter.complete(_sample_request())
+        finally:
+            adapter.close()
+
+        partial = exc_info.value.partial_response
+        assert partial is not None
+        assert partial.content == ""
+        assert partial.input_tokens == 300
+        assert partial.cached_tokens == 120
+        assert partial.output_tokens == 45
+        assert partial.reasoning_tokens == 40
+        assert partial.reasoning_content == "Short thought"
+        assert partial.finish_reason == "stop"
+        assert partial.served_model == "qwen3.8-27b"
+        assert partial.raw_model == "qwen3.8-27b"
+        assert partial.latency_ms >= 0.0
 
     def test_keyless_ollama_omits_auth_header_and_json_mode_false_omits_response_format(
         self,

@@ -1,6 +1,7 @@
 import json
 from dataclasses import FrozenInstanceError
 
+import httpx
 import pytest
 
 from truco_bot.agents.llm.agent import LLMAgent, ReasoningEntry
@@ -13,9 +14,15 @@ from truco_bot.agents.llm.port import (
     LLMResponse,
     TransientProviderError,
 )
+from truco_bot.agents.llm.providers import OpenAICompatAdapter
 from truco_bot.core.actions import Action
 from truco_bot.core.card import Suit, create_card
 from truco_bot.core.state import GameState, create_initial_hand_state, get_legal_actions
+from truco_bot.eval.match_tournament import (
+    PRICING_TABLE,
+    _extract_turn_telemetry,
+    estimate_cost_usd,
+)
 
 
 def _make_state() -> GameState:
@@ -617,3 +624,185 @@ class TestLLMAgentReasoningAndTurnTrace:
         assert trace["retries"] == 0
         assert trace["provider_errors"] == 1
         assert trace["parse_errors"] == 0
+
+    def test_truncated_empty_content_preserves_billed_usage_and_cost_on_fallback(self) -> None:
+        state = _make_state()
+        reasoning_text = "Thinking through all Truco lines until max_tokens ran out."
+
+        def handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                json={
+                    "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+                    "choices": [
+                        {
+                            "index": 0,
+                            "finish_reason": "length",
+                            "message": {
+                                "role": "assistant",
+                                "content": "",
+                                "reasoning_content": reasoning_text,
+                            },
+                        }
+                    ],
+                    "usage": {
+                        "prompt_tokens": 1000,
+                        "completion_tokens": 256,
+                        "prompt_tokens_details": {"cached_tokens": 400},
+                        "completion_tokens_details": {"reasoning_tokens": 256},
+                    },
+                },
+            )
+
+        adapter = OpenAICompatAdapter(transport=httpx.MockTransport(handler))
+        traces: list[dict[str, object]] = []
+        cfg = LLMAgentConfig(
+            name="deepseek-test",
+            provider="openai",
+            model="deepseek-ai/DeepSeek-V4.1-Flash-1017",
+            api_key_env="OPENAI_API_KEY",
+            temperature=0.2,
+            max_tokens=256,
+            timeout_s=10.0,
+            max_retries=1,
+            reasoning_effort="medium",
+        )
+        agent = LLMAgent(config=cfg, provider=adapter, seed=5, on_turn=traces.append)
+        try:
+            prev_snap = agent.telemetry.snapshot()
+            action = agent.act_from_state(state)
+        finally:
+            adapter.close()
+
+        assert action in get_legal_actions(state)
+
+        snap = agent.telemetry.snapshot()
+        assert snap.calls == 1
+        assert snap.input_tokens == 1000
+        assert snap.cached_tokens == 400
+        assert snap.output_tokens == 256
+        assert snap.reasoning_tokens == 256
+        assert snap.provider_error_count == 1
+        assert snap.truncation_count == 1
+        assert snap.fallback_count == 1
+        assert snap.total_latency_ms > 0.0
+
+        trace = agent.last_turn_trace
+        assert trace is not None
+        assert trace == traces[0]
+        assert trace["served_model"] == "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+        assert trace["input_tokens"] == 1000
+        assert trace["cached_tokens"] == 400
+        assert trace["output_tokens"] == 256
+        assert trace["reasoning_tokens"] == 256
+        assert trace["reasoning_content_chars"] == len(reasoning_text)
+        assert trace["finish_reason"] == "length"
+        assert trace["fallback_used"] is True
+        assert trace["latency_ms"] == pytest.approx(snap.total_latency_ms)
+
+        expected_cost = estimate_cost_usd(
+            "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+            1000,
+            400,
+            256,
+        )
+        assert expected_cost > 0.0
+
+        turn_meta, _ = _extract_turn_telemetry(
+            agent,
+            prev_telemetry_snap=prev_snap,
+            prev_reasoning_len=0,
+            wall_latency_ms=float(trace["latency_ms"]),
+            pricing_table=PRICING_TABLE,
+        )
+        assert turn_meta["estimated_cost_usd"] == pytest.approx(expected_cost, rel=1e-6)
+
+    def test_transient_error_with_partial_response_accumulates_usage_and_falls_back_latency(
+        self,
+    ) -> None:
+        state = _make_state()
+        partial = LLMResponse(
+            content="",
+            input_tokens=300,
+            output_tokens=64,
+            latency_ms=0.0,
+            raw_model="served-partial",
+            cached_tokens=100,
+            reasoning_tokens=64,
+            reasoning_content="aborted reasoning",
+            finish_reason="length",
+            served_model="served-partial",
+        )
+        provider = ScriptedProvider(
+            [
+                TransientProviderError(
+                    "provider signaled retryable truncation",
+                    retry_after_s=0.25,
+                    partial_response=partial,
+                ),
+                _ok_response(
+                    "ENVIDO",
+                    "Recovered on retry",
+                    input_tokens=350,
+                    output_tokens=30,
+                    latency_ms=45.0,
+                    cached_tokens=150,
+                    reasoning_tokens=10,
+                    reasoning_content="ok",
+                    finish_reason="stop",
+                    served_model="served-final",
+                ),
+            ]
+        )
+        sleeps: list[float] = []
+        traces: list[dict[str, object]] = []
+        agent = LLMAgent(
+            config=_make_config(max_retries=1),
+            provider=provider,
+            seed=1,
+            sleep_fn=sleeps.append,
+            on_turn=traces.append,
+        )
+
+        action = agent.act_from_state(state)
+
+        assert action == Action.ENVIDO
+        assert len(sleeps) == 1
+        assert sleeps[0] >= 0.25
+
+        snap = agent.telemetry.snapshot()
+        assert snap.calls == 2
+        assert snap.retry_count == 1
+        assert snap.provider_error_count == 1
+        assert snap.truncation_count == 1
+        assert snap.input_tokens == 650
+        assert snap.cached_tokens == 250
+        assert snap.output_tokens == 94
+        assert snap.reasoning_tokens == 74
+        assert snap.total_latency_ms > 45.0
+
+        trace = agent.last_turn_trace
+        assert trace is not None
+        assert trace == traces[0]
+        assert trace["input_tokens"] == 650
+        assert trace["cached_tokens"] == 250
+        assert trace["output_tokens"] == 94
+        assert trace["reasoning_tokens"] == 74
+        assert trace["reasoning_content_chars"] == len("aborted reasoning") + len("ok")
+        assert trace["finish_reason"] == "stop"
+        assert trace["served_model"] == "served-final"
+        assert trace["latency_ms"] == pytest.approx(snap.total_latency_ms)
+
+    def test_error_classes_preserve_backwards_compatibility(self) -> None:
+        base = LLMProviderError("base")
+        assert base.partial_response is None
+
+        transient = TransientProviderError("retry", retry_after_s=1.5)
+        assert transient.retry_after_s == 1.5
+        assert transient.partial_response is None
+
+        fatal = FatalProviderError("fatal")
+        assert fatal.partial_response is None
+
+        budget = BudgetExceededError("budget")
+        assert budget.partial_response is None
