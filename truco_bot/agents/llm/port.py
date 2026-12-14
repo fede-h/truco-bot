@@ -40,13 +40,23 @@ class LLMProvider(Protocol):
 class LLMProviderError(Exception):
     """Base error for LLM provider failures."""
 
+    def __init__(self, message: str, *, partial_response: LLMResponse | None = None) -> None:
+        self.partial_response = partial_response
+        super().__init__(message)
+
 
 class TransientProviderError(LLMProviderError):
     """Retryable provider error (429, 5xx, network or read timeouts)."""
 
-    def __init__(self, message: str, *, retry_after_s: float | None = None) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        retry_after_s: float | None = None,
+        partial_response: LLMResponse | None = None,
+    ) -> None:
         self.retry_after_s = retry_after_s
-        super().__init__(message)
+        super().__init__(message, partial_response=partial_response)
 
 
 class FatalProviderError(LLMProviderError):

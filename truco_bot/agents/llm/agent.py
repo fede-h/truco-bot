@@ -17,6 +17,7 @@ from truco_bot.agents.llm.port import (
     LLMProvider,
     LLMProviderError,
     LLMRequest,
+    LLMResponse,
     TransientProviderError,
 )
 from truco_bot.agents.llm.prompt import PromptBuilder, build_corrective_message
@@ -40,6 +41,9 @@ class ReasoningEntry:
 
 
 def _is_truncation_error(exc: Exception) -> bool:
+    partial = getattr(exc, "partial_response", None)
+    if partial is not None and getattr(partial, "finish_reason", None) == "length":
+        return True
     msg = str(exc).lower()
     return (
         "finish_reason='length'" in msg
@@ -199,6 +203,58 @@ class LLMAgent(Agent):
         parse_errors = 0
         provider_errors = 0
 
+        def _record_response_usage(resp: LLMResponse, call_latency_ms: float) -> None:
+            nonlocal served_model, reasoning_content_chars, input_tokens, cached_tokens
+            nonlocal output_tokens, reasoning_tokens, latency_ms, finish_reason
+            latency_ms += call_latency_ms
+            if resp.input_tokens is not None:
+                input_tokens += resp.input_tokens
+            if resp.cached_tokens is not None:
+                cached_tokens += resp.cached_tokens
+            if resp.output_tokens is not None:
+                output_tokens += resp.output_tokens
+            if resp.reasoning_tokens is not None:
+                reasoning_tokens += resp.reasoning_tokens
+            if resp.reasoning_content is not None:
+                reasoning_content_chars += len(resp.reasoning_content)
+            if resp.finish_reason is not None:
+                finish_reason = resp.finish_reason
+            candidate_model = (
+                resp.served_model if resp.served_model is not None else resp.raw_model
+            )
+            if candidate_model is not None:
+                served_model = candidate_model
+
+            self._telemetry.record_call(
+                resp.input_tokens,
+                resp.output_tokens,
+                call_latency_ms,
+                cached_tokens=resp.cached_tokens,
+                reasoning_tokens=resp.reasoning_tokens,
+            )
+
+        def _record_provider_failure(
+            partial: LLMResponse | None,
+            elapsed_ms: float,
+            *,
+            truncated: bool,
+        ) -> None:
+            nonlocal latency_ms, finish_reason
+            if partial is not None:
+                partial_latency = getattr(partial, "latency_ms", None)
+                call_latency_ms = (
+                    partial_latency
+                    if partial_latency is not None and partial_latency > 0
+                    else elapsed_ms
+                )
+                _record_response_usage(partial, call_latency_ms)
+            else:
+                latency_ms += elapsed_ms
+                self._telemetry.record_call(None, None, elapsed_ms)
+            if truncated:
+                finish_reason = "length"
+            self._telemetry.record_provider_error(truncated=truncated)
+
         for attempt in range(max_attempts):
             self._check_budget()
 
@@ -218,13 +274,9 @@ class LLMAgent(Agent):
                 response = self._provider.complete(request)
             except TransientProviderError as exc:
                 elapsed_ms = (time.perf_counter() - started) * 1000.0
-                latency_ms += elapsed_ms
                 provider_errors += 1
                 truncated = _is_truncation_error(exc)
-                if truncated:
-                    finish_reason = "length"
-                self._telemetry.record_call(None, None, elapsed_ms)
-                self._telemetry.record_provider_error(truncated=truncated)
+                _record_provider_failure(exc.partial_response, elapsed_ms, truncated=truncated)
                 fallback_reason = f"transient provider error: {exc}"
                 if attempt + 1 < max_attempts:
                     self._check_budget()
@@ -240,44 +292,15 @@ class LLMAgent(Agent):
                 break
             except LLMProviderError as exc:
                 elapsed_ms = (time.perf_counter() - started) * 1000.0
-                latency_ms += elapsed_ms
                 provider_errors += 1
                 truncated = _is_truncation_error(exc)
-                if truncated:
-                    finish_reason = "length"
-                self._telemetry.record_call(None, None, elapsed_ms)
-                self._telemetry.record_provider_error(truncated=truncated)
+                _record_provider_failure(exc.partial_response, elapsed_ms, truncated=truncated)
                 kind = "fatal provider error" if isinstance(exc, FatalProviderError) else "provider error"
                 logger.warning("LLM %s for %s: %s", kind, self.config.name, exc)
                 fallback_reason = f"{kind}: {exc}"
                 break
 
-            latency_ms += response.latency_ms
-            if response.input_tokens is not None:
-                input_tokens += response.input_tokens
-            if response.cached_tokens is not None:
-                cached_tokens += response.cached_tokens
-            if response.output_tokens is not None:
-                output_tokens += response.output_tokens
-            if response.reasoning_tokens is not None:
-                reasoning_tokens += response.reasoning_tokens
-            if response.reasoning_content is not None:
-                reasoning_content_chars += len(response.reasoning_content)
-            if response.finish_reason is not None:
-                finish_reason = response.finish_reason
-            candidate_model = (
-                response.served_model if response.served_model is not None else response.raw_model
-            )
-            if candidate_model is not None:
-                served_model = candidate_model
-
-            self._telemetry.record_call(
-                response.input_tokens,
-                response.output_tokens,
-                response.latency_ms,
-                cached_tokens=response.cached_tokens,
-                reasoning_tokens=response.reasoning_tokens,
-            )
+            _record_response_usage(response, response.latency_ms)
             if response.finish_reason == "length":
                 self._telemetry.record_truncation()
 

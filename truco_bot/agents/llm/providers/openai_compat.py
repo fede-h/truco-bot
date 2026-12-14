@@ -55,21 +55,14 @@ class OpenAICompatAdapter:
             raise LLMProviderError("OpenAI-compatible response missing choices")
         first = choices[0]
         message = first.get("message") if isinstance(first, dict) else None
-        content = message.get("content") if isinstance(message, dict) else None
+        raw_content = message.get("content") if isinstance(message, dict) else None
+        content = raw_content if isinstance(raw_content, str) and raw_content.strip() else ""
         reasoning_content = (
             optional_str(message.get("reasoning_content")) if isinstance(message, dict) else None
         )
         finish_reason = (
             optional_str(first.get("finish_reason")) if isinstance(first, dict) else None
         )
-        if not isinstance(content, str) or not content.strip():
-            if finish_reason == "length":
-                raise LLMProviderError(
-                    "OpenAI-compatible response truncated with empty content "
-                    f"(finish_reason='length', max_tokens={request.max_tokens}; "
-                    "likely exhausted budget during reasoning)"
-                )
-            raise LLMProviderError("OpenAI-compatible response missing message content")
 
         usage = data.get("usage")
         usage_dict = usage if isinstance(usage, dict) else {}
@@ -80,7 +73,7 @@ class OpenAICompatAdapter:
             completion_details if isinstance(completion_details, dict) else {}
         )
         served_model = optional_str(data.get("model"))
-        return LLMResponse(
+        llm_response = LLMResponse(
             content=content,
             input_tokens=optional_int(usage_dict.get("prompt_tokens")),
             output_tokens=optional_int(usage_dict.get("completion_tokens")),
@@ -92,6 +85,21 @@ class OpenAICompatAdapter:
             finish_reason=finish_reason,
             served_model=served_model,
         )
+
+        if not content:
+            if finish_reason == "length":
+                raise LLMProviderError(
+                    "OpenAI-compatible response truncated with empty content "
+                    f"(finish_reason='length', max_tokens={request.max_tokens}; "
+                    "likely exhausted budget during reasoning)",
+                    partial_response=llm_response,
+                )
+            raise LLMProviderError(
+                "OpenAI-compatible response missing message content",
+                partial_response=llm_response,
+            )
+
+        return llm_response
 
     def close(self) -> None:
         if self._owns_client:
