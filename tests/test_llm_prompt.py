@@ -80,6 +80,15 @@ class TestSystemPromptRulesParity:
         assert '"action"' in SYSTEM_PROMPT
         assert '"reasoning"' in SYSTEM_PROMPT
 
+    def test_system_prompt_clarifies_falta_envido_raise_and_declined_payout(self) -> None:
+        lower = SYSTEM_PROMPT.lower()
+        assert "all-in" in lower
+        assert "never a fold" in lower
+        assert "no_quiero_envido" in lower
+        assert "only when accepted" in lower
+        assert "prior calls" in lower
+        assert "1 pt" in lower
+
 
 class TestZeroPrivateCardLeakage:
     def test_opponent_cards_never_appear_in_user_prompt(self) -> None:
@@ -353,3 +362,161 @@ class TestPendingResponsesAndCorrectiveHelper:
         state = _sample_state()
         with pytest.raises(ValueError, match="player"):
             PromptBuilder().build_messages(state, player=2)
+
+
+class TestEnvidoStateAnnotations:
+    def test_open_envido_both_in_malas_uses_match_context_and_player_perspective(self) -> None:
+        state = _sample_state()
+        ctx = MatchContext(
+            target_score=30,
+            match_score_p0=10,
+            match_score_p1=6,
+            hand_number=5,
+        )
+        # Player 0 perspective: You=10 (need 20), Opp=6 (need 24)
+        p0_text = PromptBuilder().build_messages(state, player=0, match_context=ctx)[1].content
+        assert "Envido: Open (available in Trick 1)" in p0_text
+        assert "Current FALTA_ENVIDO accepted stake:" in p0_text
+        assert "both in malas (< 15)" in p0_text
+        assert "You +20 / Opp +24 pts" in p0_text
+
+        # Player 1 perspective: You=6 (need 24), Opp=10 (need 20)
+        state.active_player = 1
+        p1_text = PromptBuilder().build_messages(state, player=1, match_context=ctx)[1].content
+        assert "You +24 / Opp +20 pts" in p1_text
+
+    def test_open_envido_both_in_malas_without_match_context_uses_state_scores(self) -> None:
+        state = _sample_state()
+        state.max_score = 15
+        state.score_p0 = 4
+        state.score_p1 = 6
+
+        user_text = PromptBuilder().build_messages(state, player=0)[1].content
+        assert "both in malas (< 7)" in user_text
+        assert "You +11 / Opp +9 pts" in user_text
+
+    def test_open_envido_in_buenas_displays_target_minus_max_score(self) -> None:
+        state = _sample_state()
+        ctx = MatchContext(
+            target_score=30,
+            match_score_p0=15,
+            match_score_p1=8,
+            hand_number=8,
+        )
+        user_text = PromptBuilder().build_messages(state, player=0, match_context=ctx)[1].content
+        assert "buenas (>= 15) -> 15 pts" in user_text
+
+        # Opponent ahead in buenas (target 15, threshold 7)
+        ctx_15 = MatchContext(
+            target_score=15,
+            match_score_p0=3,
+            match_score_p1=11,
+            hand_number=6,
+        )
+        user_text_15 = PromptBuilder().build_messages(state, player=0, match_context=ctx_15)[1].content
+        assert "buenas (>= 7) -> 4 pts" in user_text_15
+
+    def test_pending_single_envido_shows_decline_1_pt_and_falta_stake(self) -> None:
+        state = _sample_state()
+        state = step(state, Action.ENVIDO)
+        assert state.active_player == 1
+        ctx = MatchContext(target_score=30, match_score_p0=12, match_score_p1=9, hand_number=4)
+
+        user_text = PromptBuilder().build_messages(state, player=1, match_context=ctx)[1].content
+        assert "PENDING ENVIDO RESPONSE (chain: ENVIDO)" in user_text
+        assert "If accepted (QUIERO_ENVIDO): 2 pts" in user_text
+        assert "If declined (NO_QUIERO_ENVIDO): concedes 1 pt to opponent." in user_text
+        assert "Current FALTA_ENVIDO accepted stake (if raised):" in user_text
+        assert "You +21 / Opp +18 pts" in user_text
+
+    def test_pending_envido_real_envido_shows_decline_2_pts(self) -> None:
+        state = _sample_state()
+        state = step(state, Action.ENVIDO)
+        state = step(state, Action.REAL_ENVIDO)
+        assert state.active_player == 0
+        ctx = MatchContext(target_score=30, match_score_p0=18, match_score_p1=10, hand_number=7)
+
+        user_text = PromptBuilder().build_messages(state, player=0, match_context=ctx)[1].content
+        assert "PENDING ENVIDO RESPONSE (chain: ENVIDO -> REAL_ENVIDO)" in user_text
+        assert "If accepted (QUIERO_ENVIDO): 5 pts" in user_text
+        assert "If declined (NO_QUIERO_ENVIDO): concedes 2 pts to opponent." in user_text
+        assert "buenas (>= 15) -> 12 pts" in user_text
+
+    def test_pending_envido_real_envido_falta_envido_shows_decline_5_pts_and_falta_accept(self) -> None:
+        state = _sample_state()
+        state = step(state, Action.ENVIDO)
+        state = step(state, Action.REAL_ENVIDO)
+        state = step(state, Action.FALTA_ENVIDO)
+        assert state.active_player == 1
+
+        # Both in malas
+        ctx_malas = MatchContext(target_score=30, match_score_p0=10, match_score_p1=12, hand_number=5)
+        malas_text = PromptBuilder().build_messages(state, player=1, match_context=ctx_malas)[1].content
+        assert "PENDING ENVIDO RESPONSE (chain: ENVIDO -> REAL_ENVIDO -> FALTA_ENVIDO)" in malas_text
+        assert "If accepted (QUIERO_ENVIDO): plays for FALTA_ENVIDO stake" in malas_text
+        assert "You +18 / Opp +20 pts" in malas_text
+        assert "If declined (NO_QUIERO_ENVIDO): concedes ONLY 5 pts to opponent (NOT the Falta stake)." in malas_text
+
+        # At least one in buenas
+        ctx_buenas = MatchContext(target_score=30, match_score_p0=20, match_score_p1=12, hand_number=9)
+        buenas_text = PromptBuilder().build_messages(state, player=1, match_context=ctx_buenas)[1].content
+        assert "buenas (>= 15) -> 10 pts" in buenas_text
+        assert "If declined (NO_QUIERO_ENVIDO): concedes ONLY 5 pts to opponent (NOT the Falta stake)." in buenas_text
+
+    def test_pending_direct_falta_envido_shows_decline_1_pt_and_falta_accept(self) -> None:
+        state = _sample_state()
+        state = step(state, Action.FALTA_ENVIDO)
+        assert state.active_player == 1
+        ctx = MatchContext(target_score=30, match_score_p0=22, match_score_p1=19, hand_number=10)
+
+        user_text = PromptBuilder().build_messages(state, player=1, match_context=ctx)[1].content
+        assert "PENDING ENVIDO RESPONSE (chain: FALTA_ENVIDO)" in user_text
+        assert "If accepted (QUIERO_ENVIDO): plays for FALTA_ENVIDO stake (buenas (>= 15) -> 8 pts)." in user_text
+        assert "If declined (NO_QUIERO_ENVIDO): concedes ONLY 1 pt to opponent (NOT the Falta stake)." in user_text
+
+    def test_envido_annotations_do_not_leak_private_hand_or_precompute_envido(self) -> None:
+        state = _sample_state()
+        # P0 holds 7+6 Espadas -> Envido = 33
+        state = step(state, Action.ENVIDO)
+        state = step(state, Action.FALTA_ENVIDO)
+        assert state.active_player == 0
+        state.hands = _TrapHands(state.hands, forbidden_index=1)
+
+        ctx = MatchContext(target_score=30, match_score_p0=5, match_score_p1=7, hand_number=3)
+        user_text = PromptBuilder().build_messages(state, player=0, match_context=ctx)[1].content
+
+        assert "If declined (NO_QUIERO_ENVIDO): concedes ONLY 2 pts to opponent (NOT the Falta stake)." in user_text
+        assert "You +25 / Opp +23 pts" in user_text
+        assert "33" not in user_text
+        assert "envido score" not in user_text.lower()
+        assert "1 de Bastos" not in user_text
+        assert "12 de Oros" not in user_text
+        assert "5 de Copas" not in user_text
+
+    def test_pending_full_chain_decline_matches_engine_payout_and_resolved_omits_falta_hint(
+        self,
+    ) -> None:
+        state = _sample_state()
+        for action in (
+            Action.ENVIDO,
+            Action.ENVIDO,
+            Action.REAL_ENVIDO,
+            Action.FALTA_ENVIDO,
+        ):
+            state = step(state, action)
+        assert state.active_player == 0
+
+        ctx = MatchContext(target_score=30, match_score_p0=20, match_score_p1=18, hand_number=12)
+        pending_text = PromptBuilder().build_messages(state, player=0, match_context=ctx)[1].content
+        assert "If declined (NO_QUIERO_ENVIDO): concedes ONLY 7 pts to opponent (NOT the Falta stake)." in pending_text
+
+        declined = step(state, Action.NO_QUIERO_ENVIDO)
+        assert declined.score_p1 == 7
+        assert declined.envido_resolved is True
+
+        resolved_text = PromptBuilder().build_messages(declined, player=0, match_context=ctx)[1].content
+        assert (
+            "Envido: Resolved (ENVIDO -> ENVIDO -> REAL_ENVIDO -> FALTA_ENVIDO -> NO_QUIERO_ENVIDO)"
+            in resolved_text
+        )
+        assert "Current FALTA_ENVIDO accepted stake" not in resolved_text
