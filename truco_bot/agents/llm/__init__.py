@@ -9,6 +9,7 @@ from truco_bot.agents.llm.port import (
     LLMProviderError,
     LLMRequest,
     LLMResponse,
+    ReasoningTruncationError,
     TransientProviderError,
 )
 from truco_bot.agents.llm.prompt import (
@@ -55,6 +56,7 @@ __all__ = [
     "ParsedDecision",
     "PromptBuilder",
     "ReasoningEntry",
+    "ReasoningTruncationError",
     "TelemetryTracker",
     "TransientProviderError",
     "build_corrective_message",

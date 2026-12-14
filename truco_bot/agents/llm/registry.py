@@ -76,6 +76,12 @@ def load_presets(config_path: Path | None = None) -> dict[str, LLMAgentConfig]:
                 )
             reasoning_effort = reasoning_effort.strip()
 
+        downgrade_reasoning = entry.get("downgrade_reasoning_on_truncation", True)
+        if not isinstance(downgrade_reasoning, bool):
+            raise TypeError(
+                f"Preset {name!r} 'downgrade_reasoning_on_truncation' must be a boolean"
+            )
+
         presets[name] = LLMAgentConfig(
             name=name,
             provider=provider,
@@ -88,6 +94,7 @@ def load_presets(config_path: Path | None = None) -> dict[str, LLMAgentConfig]:
             max_retries=int(entry.get("max_retries", 2)),
             max_calls=int(entry["max_calls"]) if entry.get("max_calls") is not None else None,
             reasoning_effort=reasoning_effort,
+            downgrade_reasoning_on_truncation=downgrade_reasoning,
         )
 
     return presets

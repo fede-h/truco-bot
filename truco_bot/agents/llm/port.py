@@ -65,3 +65,7 @@ class FatalProviderError(LLMProviderError):
 
 class BudgetExceededError(LLMProviderError):
     """Raised when an agent exceeds its configured max_calls budget."""
+
+
+class ReasoningTruncationError(LLMProviderError):
+    """Raised when a provider truncates output with empty content due to token budget."""

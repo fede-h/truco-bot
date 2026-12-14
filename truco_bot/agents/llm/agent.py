@@ -18,6 +18,7 @@ from truco_bot.agents.llm.port import (
     LLMProviderError,
     LLMRequest,
     LLMResponse,
+    ReasoningTruncationError,
     TransientProviderError,
 )
 from truco_bot.agents.llm.prompt import PromptBuilder, build_corrective_message
@@ -38,6 +39,21 @@ class ReasoningEntry:
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+_REASONING_DOWNGRADE_MAP: dict[str, str] = {
+    "xhigh": "high",
+    "high": "medium",
+    "medium": "low",
+    "low": "none",
+}
+
+
+def _downgrade_reasoning_effort(current: str | None) -> str | None:
+    """Return the next lower reasoning_effort level, or None if already minimal/unknown."""
+    if current is None:
+        return "low"
+    return _REASONING_DOWNGRADE_MAP.get(current.strip().lower())
 
 
 def _is_truncation_error(exc: Exception) -> bool:
@@ -112,6 +128,7 @@ class LLMAgent(Agent):
         self,
         *,
         served_model: str | None,
+        reasoning_effort: str | None,
         action: str,
         parsed_reasoning: str,
         reasoning_content_chars: int,
@@ -132,7 +149,7 @@ class LLMAgent(Agent):
             "agent_name": self.config.name,
             "model": self.config.model,
             "served_model": served_model,
-            "reasoning_effort": self.config.reasoning_effort,
+            "reasoning_effort": reasoning_effort,
             "action": action,
             "parsed_reasoning": parsed_reasoning,
             "reasoning_content_chars": reasoning_content_chars,
@@ -163,6 +180,7 @@ class LLMAgent(Agent):
         if not legal_actions:
             self._emit_turn_trace(
                 served_model=None,
+                reasoning_effort=self.config.reasoning_effort,
                 action=Action.IR_AL_MAZO.name,
                 parsed_reasoning="",
                 reasoning_content_chars=0,
@@ -188,6 +206,7 @@ class LLMAgent(Agent):
             self._prompt_builder.build_messages(state, player, match_context)
         )
         max_attempts = max(0, self.config.max_retries) + 1
+        current_reasoning_effort = self.config.reasoning_effort
         fallback_reason = "retries exhausted"
 
         served_model: str | None = None
@@ -265,13 +284,27 @@ class LLMAgent(Agent):
                 max_tokens=self.config.max_tokens,
                 timeout_s=self.config.timeout_s,
                 json_mode=True,
-                reasoning_effort=self.config.reasoning_effort,
+                reasoning_effort=current_reasoning_effort,
             )
 
             started = time.perf_counter()
             attempts += 1
             try:
                 response = self._provider.complete(request)
+            except ReasoningTruncationError as exc:
+                elapsed_ms = (time.perf_counter() - started) * 1000.0
+                provider_errors += 1
+                _record_provider_failure(exc.partial_response, elapsed_ms, truncated=True)
+                fallback_reason = f"reasoning truncation: {exc}"
+                if self.config.downgrade_reasoning_on_truncation and attempt + 1 < max_attempts:
+                    next_effort = _downgrade_reasoning_effort(current_reasoning_effort)
+                    if next_effort is not None:
+                        self._check_budget()
+                        self._telemetry.record_retry()
+                        retries += 1
+                        current_reasoning_effort = next_effort
+                        continue
+                break
             except TransientProviderError as exc:
                 elapsed_ms = (time.perf_counter() - started) * 1000.0
                 provider_errors += 1
@@ -331,6 +364,7 @@ class LLMAgent(Agent):
             )
             self._emit_turn_trace(
                 served_model=served_model,
+                reasoning_effort=current_reasoning_effort,
                 action=decision.action.name,
                 parsed_reasoning=decision.reasoning,
                 reasoning_content_chars=reasoning_content_chars,
@@ -360,6 +394,7 @@ class LLMAgent(Agent):
         )
         self._emit_turn_trace(
             served_model=served_model,
+            reasoning_effort=current_reasoning_effort,
             action=fallback_action.name,
             parsed_reasoning="",
             reasoning_content_chars=reasoning_content_chars,

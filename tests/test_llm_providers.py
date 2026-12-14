@@ -9,6 +9,7 @@ from truco_bot.agents.llm.port import (
     LLMMessage,
     LLMProviderError,
     LLMRequest,
+    ReasoningTruncationError,
     TransientProviderError,
 )
 from truco_bot.agents.llm.providers import (
@@ -182,11 +183,12 @@ class TestOpenAICompatAdapter:
         )
         adapter = OpenAICompatAdapter(transport=httpx.MockTransport(lambda _: resp))
         try:
-            with pytest.raises(LLMProviderError, match="finish_reason='length'") as exc_info:
+            with pytest.raises(ReasoningTruncationError, match="finish_reason='length'") as exc_info:
                 adapter.complete(_sample_request())
         finally:
             adapter.close()
 
+        assert isinstance(exc_info.value, LLMProviderError)
         partial = exc_info.value.partial_response
         assert partial is not None
         assert partial.content == ""
@@ -234,6 +236,7 @@ class TestOpenAICompatAdapter:
         finally:
             adapter.close()
 
+        assert not isinstance(exc_info.value, ReasoningTruncationError)
         partial = exc_info.value.partial_response
         assert partial is not None
         assert partial.content == ""

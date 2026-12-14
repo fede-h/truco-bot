@@ -130,6 +130,49 @@ agents:
         presets = load_presets(cfg_file)
         assert presets["explicit-null"].reasoning_effort is None
         assert presets["omitted"].reasoning_effort is None
+        assert presets["omitted"].downgrade_reasoning_on_truncation is True
+
+    def test_loads_downgrade_reasoning_on_truncation_from_yaml(self, tmp_path: Path) -> None:
+        cfg_file = tmp_path / "downgrade.yaml"
+        cfg_file.write_text(
+            """\
+agents:
+  default-downgrade:
+    provider: openai_compat
+    model: test-model
+  explicit-true:
+    provider: openai_compat
+    model: test-model
+    downgrade_reasoning_on_truncation: true
+  explicit-false:
+    provider: openai_compat
+    model: test-model
+    downgrade_reasoning_on_truncation: false
+""",
+            encoding="utf-8",
+        )
+        presets = load_presets(cfg_file)
+        assert presets["default-downgrade"].downgrade_reasoning_on_truncation is True
+        assert presets["explicit-true"].downgrade_reasoning_on_truncation is True
+        assert presets["explicit-false"].downgrade_reasoning_on_truncation is False
+
+    @pytest.mark.parametrize("bad_value", ['"false"', "1", "0", "null", "[true]"])
+    def test_raises_on_non_bool_downgrade_reasoning_on_truncation(
+        self, tmp_path: Path, bad_value: str
+    ) -> None:
+        cfg_file = tmp_path / "bad_downgrade.yaml"
+        cfg_file.write_text(
+            f"""\
+agents:
+  bad-bot:
+    provider: openai_compat
+    model: test-model
+    downgrade_reasoning_on_truncation: {bad_value}
+""",
+            encoding="utf-8",
+        )
+        with pytest.raises(TypeError, match="downgrade_reasoning_on_truncation"):
+            load_presets(cfg_file)
 
     def test_raises_on_missing_explicit_config_file(self, tmp_path: Path) -> None:
         with pytest.raises(FileNotFoundError):

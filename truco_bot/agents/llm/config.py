@@ -17,6 +17,7 @@ class LLMAgentConfig:
     max_retries: int = 2
     max_calls: int | None = None
     reasoning_effort: str | None = None
+    downgrade_reasoning_on_truncation: bool = True
 
 
 @dataclass(frozen=True, slots=True)
