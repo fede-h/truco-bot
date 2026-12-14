@@ -45,9 +45,10 @@ class AnthropicAdapter:
         payload: dict[str, Any] = {
             "model": request.model,
             "messages": non_system_messages,
-            "temperature": request.temperature,
             "max_tokens": request.max_tokens,
         }
+        if request.temperature is not None:
+            payload["temperature"] = request.temperature
         if system_parts:
             payload["system"] = "\n\n".join(system_parts)
 

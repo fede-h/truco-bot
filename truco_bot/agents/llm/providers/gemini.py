@@ -43,9 +43,10 @@ class GeminiAdapter:
         ]
 
         generation_config: dict[str, Any] = {
-            "temperature": request.temperature,
             "maxOutputTokens": request.max_tokens,
         }
+        if request.temperature is not None:
+            generation_config["temperature"] = request.temperature
         if request.json_mode:
             generation_config["responseMimeType"] = "application/json"
 

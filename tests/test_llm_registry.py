@@ -34,6 +34,10 @@ class TestLoadPresets:
             "50x-deepseek-v4.1-flash",
             "50x-glm-5.3-flash",
             "50x-glm-5.3",
+            "ocgo-beam-contributor",
+            "ocgo-muse-ember-1.1-free",
+            "ocgo-subq-savant-1.4-free",
+            "ocgo-iceman-contributor-free",
         }
         assert presets["gpt-4o-mini"].provider == "openai"
         assert presets["gpt-4o-mini"].model == "gpt-4o-mini"
@@ -192,6 +196,84 @@ agents:
         with pytest.raises(ValueError, match="Unsupported provider"):
             load_presets(cfg_file)
 
+    def test_allows_null_or_omitted_temperature_in_yaml(self, tmp_path: Path) -> None:
+        cfg_file = tmp_path / "temperature.yaml"
+        cfg_file.write_text(
+            """\
+agents:
+  explicit-null:
+    provider: openai_compat
+    model: subq-savant-1.4-free
+    temperature: null
+  omitted:
+    provider: openai_compat
+    model: beam-contributor
+  explicit-zero:
+    provider: openai_compat
+    model: beam-contributor
+    temperature: 0.0
+""",
+            encoding="utf-8",
+        )
+        presets = load_presets(cfg_file)
+        assert presets["explicit-null"].temperature is None
+        assert presets["omitted"].temperature == 0.2
+        assert presets["explicit-zero"].temperature == 0.0
+
+    def test_loads_extra_headers_from_yaml(self, tmp_path: Path) -> None:
+        cfg_file = tmp_path / "headers.yaml"
+        cfg_file.write_text(
+            """\
+agents:
+  with-headers:
+    provider: openai_compat
+    model: test-model
+    extra_headers:
+      X-Custom-Header: value-1
+      User-Agent: custom-ua/1.0
+  null-headers:
+    provider: openai_compat
+    model: test-model
+    extra_headers: null
+""",
+            encoding="utf-8",
+        )
+        presets = load_presets(cfg_file)
+        assert presets["with-headers"].extra_headers == (
+            ("User-Agent", "custom-ua/1.0"),
+            ("X-Custom-Header", "value-1"),
+        )
+        assert presets["null-headers"].extra_headers == ()
+
+    @pytest.mark.parametrize(
+        ("yaml_headers", "exc_type"),
+        [
+            ('["not", "a", "mapping"]', TypeError),
+            ('"just-a-string"', TypeError),
+            ('{"": "value"}', ValueError),
+            ('{"   ": "value"}', ValueError),
+            ('{123: "value"}', TypeError),
+            ('{"X-Test": 123}', TypeError),
+            ('{"X-Test": true}', TypeError),
+        ],
+    )
+    def test_raises_on_invalid_extra_headers_in_yaml(
+        self, tmp_path: Path, yaml_headers: str, exc_type: type[Exception]
+    ) -> None:
+        cfg_file = tmp_path / "bad_headers.yaml"
+        cfg_file.write_text(
+            f"""\
+agents:
+  bad-bot:
+    provider: openai_compat
+    model: test-model
+    extra_headers: {yaml_headers}
+""",
+            encoding="utf-8",
+        )
+        with pytest.raises(exc_type, match="extra_headers"):
+            load_presets(cfg_file)
+
 
 class TestPresetAvailability:
     def test_is_preset_available_checks_env_var(self) -> None:
@@ -338,6 +420,21 @@ class TestResolveAndBuild:
         assert agent.config.name == "gpt-4o-mini"
         assert agent.config.max_calls == 25
         assert agent.last_turn_trace is None
+
+    def test_build_provider_passes_extra_headers_to_openai_compat(self) -> None:
+        cfg = LLMAgentConfig(
+            name="custom-compat",
+            provider="openai_compat",
+            model="test-model",
+            base_url="https://api.example.com/v1",
+            extra_headers=(("User-Agent", "custom/9.9"), ("X-Trace", "1")),
+        )
+        provider = build_provider(cfg, environ={})
+        try:
+            assert isinstance(provider, OpenAICompatAdapter)
+            assert provider._extra_headers == {"User-Agent": "custom/9.9", "X-Trace": "1"}
+        finally:
+            provider.close()
 
     def test_create_llm_agent_raises_on_unknown_spec(self) -> None:
         with pytest.raises(ValueError, match="Unknown LLM agent"):

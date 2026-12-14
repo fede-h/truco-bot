@@ -12,7 +12,7 @@ class LLMMessage:
 class LLMRequest:
     model: str
     messages: tuple[LLMMessage, ...]
-    temperature: float
+    temperature: float | None
     max_tokens: int
     timeout_s: float
     json_mode: bool = True

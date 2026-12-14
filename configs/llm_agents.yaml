@@ -67,3 +67,38 @@ agents:
     temperature: 0.2
     timeout_s: 120.0
     reasoning_effort: medium
+
+  ocgo-beam-contributor:
+    provider: openai_compat
+    model: beam-contributor
+    api_key_env: OPENCODE_API_KEY
+    base_url: https://opencode.ai/inference/go/openai/v1
+    temperature: 0.2
+    timeout_s: 120.0
+    reasoning_effort: medium
+
+  ocgo-muse-ember-1.1-free:
+    provider: openai_compat
+    model: muse-ember-1.1-free
+    api_key_env: OPENCODE_API_KEY
+    base_url: https://opencode.ai/inference/go/openai/v1
+    temperature: 0.2
+    timeout_s: 120.0
+    reasoning_effort: medium
+
+  ocgo-subq-savant-1.4-free:
+    provider: openai_compat
+    model: subq-savant-1.4-free
+    api_key_env: OPENCODE_API_KEY
+    base_url: https://opencode.ai/inference/go/openai/v1
+    temperature: null
+    timeout_s: 120.0
+    reasoning_effort: low
+
+  ocgo-iceman-contributor-free:
+    provider: openai_compat
+    model: iceman-contributor-free
+    api_key_env: OPENCODE_API_KEY
+    base_url: https://opencode.ai/inference/go/openai/v1
+    temperature: 0.2
+    timeout_s: 120.0
