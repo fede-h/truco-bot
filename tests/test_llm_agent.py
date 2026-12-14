@@ -4,7 +4,7 @@ from dataclasses import FrozenInstanceError
 import httpx
 import pytest
 
-from truco_bot.agents.llm.agent import LLMAgent, ReasoningEntry
+from truco_bot.agents.llm.agent import LLMAgent, ReasoningEntry, _downgrade_reasoning_effort
 from truco_bot.agents.llm.config import HandSummary, LLMAgentConfig, MatchContext
 from truco_bot.agents.llm.port import (
     BudgetExceededError,
@@ -12,6 +12,7 @@ from truco_bot.agents.llm.port import (
     LLMProviderError,
     LLMRequest,
     LLMResponse,
+    ReasoningTruncationError,
     TransientProviderError,
 )
 from truco_bot.agents.llm.providers import OpenAICompatAdapter
@@ -38,6 +39,7 @@ def _make_config(
     max_retries: int = 2,
     max_calls: int | None = None,
     reasoning_effort: str | None = None,
+    downgrade_reasoning_on_truncation: bool = True,
 ) -> LLMAgentConfig:
     return LLMAgentConfig(
         name="test-llm",
@@ -50,6 +52,7 @@ def _make_config(
         max_retries=max_retries,
         max_calls=max_calls,
         reasoning_effort=reasoning_effort,
+        downgrade_reasoning_on_truncation=downgrade_reasoning_on_truncation,
     )
 
 
@@ -666,6 +669,7 @@ class TestLLMAgentReasoningAndTurnTrace:
             timeout_s=10.0,
             max_retries=1,
             reasoning_effort="medium",
+            downgrade_reasoning_on_truncation=False,
         )
         agent = LLMAgent(config=cfg, provider=adapter, seed=5, on_turn=traces.append)
         try:
@@ -806,3 +810,405 @@ class TestLLMAgentReasoningAndTurnTrace:
 
         budget = BudgetExceededError("budget")
         assert budget.partial_response is None
+
+        trunc = ReasoningTruncationError("truncated")
+        assert isinstance(trunc, LLMProviderError)
+        assert trunc.partial_response is None
+
+
+class TestLLMAgentReasoningTruncationDowngrade:
+    @pytest.mark.parametrize(
+        ("current", "expected"),
+        [
+            (None, "low"),
+            ("xhigh", "high"),
+            ("high", "medium"),
+            ("medium", "low"),
+            ("low", "none"),
+            ("none", None),
+            ("  XHIGH ", "high"),
+            ("High", "medium"),
+            ("  MeDiUm", "low"),
+            ("LOW  ", "none"),
+            (" None ", None),
+            ("minimal", None),
+            ("", None),
+            ("   ", None),
+        ],
+    )
+    def test_downgrade_reasoning_effort_helper(
+        self, current: str | None, expected: str | None
+    ) -> None:
+        assert _downgrade_reasoning_effort(current) == expected
+
+    @pytest.mark.parametrize(
+        ("initial_effort", "truncations_before_win", "expected_efforts"),
+        [
+            ("medium", 1, ["medium", "low"]),
+            ("medium", 2, ["medium", "low", "none"]),
+            ("xhigh", 2, ["xhigh", "high", "medium"]),
+            (None, 2, [None, "low", "none"]),
+        ],
+    )
+    def test_downgrades_reasoning_effort_across_truncations_without_mutating_config(
+        self,
+        initial_effort: str | None,
+        truncations_before_win: int,
+        expected_efforts: list[str | None],
+    ) -> None:
+        state = _make_state()
+        outcomes: list[LLMResponse | Exception] = [
+            ReasoningTruncationError(
+                f"truncated #{idx + 1}",
+                partial_response=LLMResponse(
+                    content="",
+                    input_tokens=100,
+                    output_tokens=50,
+                    latency_ms=20.0,
+                    cached_tokens=30,
+                    reasoning_tokens=50,
+                    reasoning_content="cut off",
+                    finish_reason="length",
+                    served_model="served-model",
+                ),
+            )
+            for idx in range(truncations_before_win)
+        ]
+        outcomes.append(
+            _ok_response(
+                "ENVIDO",
+                "Won after downgrade",
+                input_tokens=120,
+                output_tokens=25,
+                latency_ms=35.0,
+                cached_tokens=40,
+                reasoning_tokens=10,
+                reasoning_content="short ok",
+                finish_reason="stop",
+                served_model="served-model",
+            )
+        )
+        outcomes.append(_ok_response("TRUCO", "Next turn fresh effort"))
+
+        provider = ScriptedProvider(outcomes)
+        sleeps: list[float] = []
+        traces: list[dict[str, object]] = []
+        agent = LLMAgent(
+            config=_make_config(max_retries=2, reasoning_effort=initial_effort),
+            provider=provider,
+            seed=42,
+            sleep_fn=sleeps.append,
+            on_turn=traces.append,
+        )
+
+        action1 = agent.act_from_state(state)
+
+        assert action1 == Action.ENVIDO
+        assert sleeps == []
+        assert [req.reasoning_effort for req in provider.requests] == expected_efforts
+        assert agent.config.reasoning_effort == initial_effort
+
+        winning_effort = expected_efforts[-1]
+        trace1 = agent.last_turn_trace
+        assert trace1 is not None
+        assert trace1["reasoning_effort"] == winning_effort
+        assert trace1["attempts"] == truncations_before_win + 1
+        assert trace1["retries"] == truncations_before_win
+        assert trace1["provider_errors"] == truncations_before_win
+        assert trace1["fallback_used"] is False
+        assert trace1["finish_reason"] == "stop"
+        assert trace1["input_tokens"] == truncations_before_win * 100 + 120
+        assert trace1["cached_tokens"] == truncations_before_win * 30 + 40
+        assert trace1["output_tokens"] == truncations_before_win * 50 + 25
+        assert trace1["reasoning_tokens"] == truncations_before_win * 50 + 10
+        assert trace1["reasoning_content_chars"] == (
+            truncations_before_win * len("cut off") + len("short ok")
+        )
+
+        snap = agent.telemetry.snapshot()
+        assert snap.calls == truncations_before_win + 1
+        assert snap.retry_count == truncations_before_win
+        assert snap.provider_error_count == truncations_before_win
+        assert snap.truncation_count == truncations_before_win
+        assert snap.fallback_count == 0
+        assert snap.input_tokens == truncations_before_win * 100 + 120
+        assert snap.cached_tokens == truncations_before_win * 30 + 40
+        assert snap.output_tokens == truncations_before_win * 50 + 25
+        assert snap.reasoning_tokens == truncations_before_win * 50 + 10
+
+        # Next turn starts fresh at the configured reasoning_effort
+        action2 = agent.act_from_state(state)
+        assert action2 == Action.TRUCO
+        assert provider.requests[-1].reasoning_effort == initial_effort
+        assert agent.last_turn_trace is not None
+        assert agent.last_turn_trace["reasoning_effort"] == initial_effort
+
+    def test_stops_without_retry_when_already_none(self) -> None:
+        state = _make_state()
+        provider = ScriptedProvider(
+            [
+                ReasoningTruncationError(
+                    "still truncated at none",
+                    partial_response=LLMResponse(
+                        content="",
+                        input_tokens=80,
+                        output_tokens=64,
+                        latency_ms=15.0,
+                        finish_reason="length",
+                    ),
+                ),
+                _ok_response("ENVIDO", "Should not be called"),
+            ]
+        )
+        agent = LLMAgent(
+            config=_make_config(max_retries=2, reasoning_effort="none"),
+            provider=provider,
+            seed=7,
+        )
+
+        action = agent.act_from_state(state)
+
+        assert action in get_legal_actions(state)
+        assert [req.reasoning_effort for req in provider.requests] == ["none"]
+        snap = agent.telemetry.snapshot()
+        assert snap.calls == 1
+        assert snap.retry_count == 0
+        assert snap.truncation_count == 1
+        assert snap.provider_error_count == 1
+        assert snap.fallback_count == 1
+        assert agent.last_turn_trace is not None
+        assert agent.last_turn_trace["reasoning_effort"] == "none"
+        assert agent.last_turn_trace["fallback_used"] is True
+        assert agent.last_turn_trace["finish_reason"] == "length"
+
+    def test_stops_after_reaching_none_even_with_remaining_retries(self) -> None:
+        state = _make_state()
+        provider = ScriptedProvider(
+            [
+                ReasoningTruncationError("truncated at medium"),
+                ReasoningTruncationError("truncated at low"),
+                ReasoningTruncationError("truncated at none"),
+                _ok_response("ENVIDO", "Should not be reached"),
+            ]
+        )
+        agent = LLMAgent(
+            config=_make_config(max_retries=5, reasoning_effort="medium"),
+            provider=provider,
+            seed=7,
+        )
+
+        action = agent.act_from_state(state)
+
+        assert action in get_legal_actions(state)
+        assert [req.reasoning_effort for req in provider.requests] == ["medium", "low", "none"]
+        snap = agent.telemetry.snapshot()
+        assert snap.calls == 3
+        assert snap.retry_count == 2
+        assert snap.truncation_count == 3
+        assert snap.fallback_count == 1
+        assert agent.last_turn_trace is not None
+        assert agent.last_turn_trace["reasoning_effort"] == "none"
+        assert agent.last_turn_trace["fallback_used"] is True
+
+    def test_respects_downgrade_reasoning_on_truncation_false(self) -> None:
+        state = _make_state()
+        provider = ScriptedProvider(
+            [
+                ReasoningTruncationError(
+                    "truncated",
+                    partial_response=LLMResponse(
+                        content="",
+                        input_tokens=200,
+                        output_tokens=128,
+                        latency_ms=25.0,
+                        reasoning_tokens=128,
+                        finish_reason="length",
+                    ),
+                ),
+                _ok_response("ENVIDO", "Should not retry"),
+            ]
+        )
+        agent = LLMAgent(
+            config=_make_config(
+                max_retries=2,
+                reasoning_effort="medium",
+                downgrade_reasoning_on_truncation=False,
+            ),
+            provider=provider,
+            seed=9,
+        )
+
+        action = agent.act_from_state(state)
+
+        assert action in get_legal_actions(state)
+        assert len(provider.requests) == 1
+        snap = agent.telemetry.snapshot()
+        assert snap.calls == 1
+        assert snap.retry_count == 0
+        assert snap.truncation_count == 1
+        assert snap.provider_error_count == 1
+        assert snap.fallback_count == 1
+        assert snap.input_tokens == 200
+        assert snap.output_tokens == 128
+        assert snap.reasoning_tokens == 128
+        assert agent.last_turn_trace is not None
+        assert agent.last_turn_trace["reasoning_effort"] == "medium"
+        assert agent.last_turn_trace["fallback_used"] is True
+
+    def test_respects_max_retries_zero_on_truncation(self) -> None:
+        state = _make_state()
+        provider = ScriptedProvider(
+            [
+                ReasoningTruncationError("truncated"),
+                _ok_response("ENVIDO", "Should not retry"),
+            ]
+        )
+        agent = LLMAgent(
+            config=_make_config(max_retries=0, reasoning_effort="medium"),
+            provider=provider,
+            seed=9,
+        )
+
+        action = agent.act_from_state(state)
+
+        assert action in get_legal_actions(state)
+        assert len(provider.requests) == 1
+        snap = agent.telemetry.snapshot()
+        assert snap.calls == 1
+        assert snap.retry_count == 0
+        assert snap.truncation_count == 1
+        assert snap.fallback_count == 1
+
+    def test_respects_max_calls_budget_before_downgrade_retry(self) -> None:
+        state = _make_state()
+        provider = ScriptedProvider(
+            [
+                ReasoningTruncationError(
+                    "truncated",
+                    partial_response=LLMResponse(
+                        content="",
+                        input_tokens=150,
+                        output_tokens=64,
+                        latency_ms=18.0,
+                        finish_reason="length",
+                    ),
+                ),
+                _ok_response("ENVIDO", "Should not exceed budget"),
+            ]
+        )
+        agent = LLMAgent(
+            config=_make_config(max_retries=2, max_calls=1, reasoning_effort="medium"),
+            provider=provider,
+            seed=9,
+        )
+
+        with pytest.raises(BudgetExceededError):
+            agent.act_from_state(state)
+
+        assert len(provider.requests) == 1
+        snap = agent.telemetry.snapshot()
+        assert snap.calls == 1
+        assert snap.retry_count == 0
+        assert snap.truncation_count == 1
+        assert snap.provider_error_count == 1
+        assert snap.input_tokens == 150
+        assert snap.output_tokens == 64
+
+    def test_end_to_end_openai_compat_truncation_downgrades_and_recovers(self) -> None:
+        state = _make_state()
+        seen_bodies: list[dict[str, object]] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            body = json.loads(request.content.decode("utf-8"))
+            seen_bodies.append(body)
+            if len(seen_bodies) == 1:
+                return httpx.Response(
+                    200,
+                    json={
+                        "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+                        "choices": [
+                            {
+                                "index": 0,
+                                "finish_reason": "length",
+                                "message": {
+                                    "role": "assistant",
+                                    "content": "",
+                                    "reasoning_content": "Overthinking...",
+                                },
+                            }
+                        ],
+                        "usage": {
+                            "prompt_tokens": 400,
+                            "completion_tokens": 128,
+                            "prompt_tokens_details": {"cached_tokens": 100},
+                            "completion_tokens_details": {"reasoning_tokens": 128},
+                        },
+                    },
+                )
+            return httpx.Response(
+                200,
+                json={
+                    "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+                    "choices": [
+                        {
+                            "index": 0,
+                            "finish_reason": "stop",
+                            "message": {
+                                "role": "assistant",
+                                "content": '{"action": "ENVIDO", "reasoning": "33 envido"}',
+                                "reasoning_content": "33 envido.",
+                            },
+                        }
+                    ],
+                    "usage": {
+                        "prompt_tokens": 410,
+                        "completion_tokens": 40,
+                        "prompt_tokens_details": {"cached_tokens": 200},
+                        "completion_tokens_details": {"reasoning_tokens": 20},
+                    },
+                },
+            )
+
+        adapter = OpenAICompatAdapter(transport=httpx.MockTransport(handler))
+        cfg = LLMAgentConfig(
+            name="deepseek-test",
+            provider="openai",
+            model="deepseek-ai/DeepSeek-V4.1-Flash-1017",
+            api_key_env="OPENAI_API_KEY",
+            temperature=0.2,
+            max_tokens=128,
+            timeout_s=10.0,
+            max_retries=2,
+            reasoning_effort="medium",
+        )
+        agent = LLMAgent(config=cfg, provider=adapter, seed=5)
+        try:
+            action = agent.act_from_state(state)
+        finally:
+            adapter.close()
+
+        assert action == Action.ENVIDO
+        assert [b["reasoning_effort"] for b in seen_bodies] == ["medium", "low"]
+        assert agent.config.reasoning_effort == "medium"
+
+        snap = agent.telemetry.snapshot()
+        assert snap.calls == 2
+        assert snap.retry_count == 1
+        assert snap.provider_error_count == 1
+        assert snap.truncation_count == 1
+        assert snap.fallback_count == 0
+        assert snap.input_tokens == 810
+        assert snap.cached_tokens == 300
+        assert snap.output_tokens == 168
+        assert snap.reasoning_tokens == 148
+
+        trace = agent.last_turn_trace
+        assert trace is not None
+        assert trace["reasoning_effort"] == "low"
+        assert trace["fallback_used"] is False
+        assert trace["finish_reason"] == "stop"
+        assert trace["input_tokens"] == 810
+        assert trace["cached_tokens"] == 300
+        assert trace["output_tokens"] == 168
+        assert trace["reasoning_tokens"] == 148
+        assert trace["reasoning_content_chars"] == len("Overthinking...") + len("33 envido.")

@@ -2,7 +2,12 @@ from typing import Any
 
 import httpx
 
-from truco_bot.agents.llm.port import LLMProviderError, LLMRequest, LLMResponse
+from truco_bot.agents.llm.port import (
+    LLMProviderError,
+    LLMRequest,
+    LLMResponse,
+    ReasoningTruncationError,
+)
 from truco_bot.agents.llm.providers._http import (
     build_client,
     optional_int,
@@ -88,7 +93,7 @@ class OpenAICompatAdapter:
 
         if not content:
             if finish_reason == "length":
-                raise LLMProviderError(
+                raise ReasoningTruncationError(
                     "OpenAI-compatible response truncated with empty content "
                     f"(finish_reason='length', max_tokens={request.max_tokens}; "
                     "likely exhausted budget during reasoning)",
