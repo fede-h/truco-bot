@@ -6,6 +6,7 @@ from truco_bot.agents.llm.config import HandSummary, MatchContext
 from truco_bot.agents.llm.port import LLMMessage
 from truco_bot.core.actions import Action, is_card_action
 from truco_bot.core.card import Card
+from truco_bot.core.rules import calculate_falta_envido_points
 from truco_bot.core.state import GameState, get_legal_actions
 
 DEFAULT_MAX_HISTORY = 15
@@ -52,13 +53,15 @@ ENVIDO RULES:
 - Timing: Envido can only be opened in Trick 1 before both players have played a card in Trick 1, before Envido is resolved, and before Truco is called (calling Truco closes Envido in this engine).
 - Calls & chaining limits:
   - Opening calls: ENVIDO (2 pts), REAL_ENVIDO (3 pts), FALTA_ENVIDO.
+  - FALTA_ENVIDO is the maximum all-in escalation raise (NEVER a fold — use NO_QUIERO_ENVIDO to decline/fold).
   - At most 2 ENVIDO calls may appear in the chain, followed optionally by REAL_ENVIDO and/or FALTA_ENVIDO.
   - After REAL_ENVIDO, only QUIERO_ENVIDO, NO_QUIERO_ENVIDO, or FALTA_ENVIDO are legal.
   - After FALTA_ENVIDO, only QUIERO_ENVIDO or NO_QUIERO_ENVIDO are legal.
 - Scoring:
-  - Accepted non-Falta Envido awards the sum of calls in the chain (ENVIDO=2, REAL_ENVIDO=3).
-  - Declined (NO_QUIERO_ENVIDO): if only 1 call was made, caller wins 1 pt; if escalated, caller wins the sum of all prior calls before the declined escalation (minimum 1 pt).
-- Falta Envido (malas / buenas):
+  - Accepted non-Falta Envido (QUIERO_ENVIDO) awards the sum of calls in the chain (ENVIDO=2, REAL_ENVIDO=3).
+  - Declined (NO_QUIERO_ENVIDO): if only 1 call was made (including direct FALTA_ENVIDO), caller wins 1 pt; if escalated, caller wins ONLY the sum of all prior calls before the declined raise (minimum 1 pt), NEVER the Falta stake.
+- Falta Envido (applies ONLY when accepted via QUIERO_ENVIDO; malas / buenas):
+  - If declined via NO_QUIERO_ENVIDO, the Falta Envido formula does NOT apply — caller wins ONLY the sum of prior calls before FALTA_ENVIDO (or 1 pt if FALTA_ENVIDO was opened directly).
   - Malas threshold = target_score // 2 (15 in a 30-point match; 7 in a 15-point match).
   - If BOTH players are in malas (score < target_score // 2): winner receives target_score - winner_score (wins the match immediately).
   - If EITHER player is in buenas (score >= target_score // 2): winner receives target_score - max(score_p0, score_p1).
@@ -105,6 +108,39 @@ def _trick_result_label(res: int, viewer: int) -> str:
         return "Parda (tie)"
     winner = 0 if res == 1 else 1
     return "You won" if winner == viewer else "Opponent won"
+
+
+def _envido_accept_points(envido_chain: Sequence[Action]) -> int:
+    """Return points awarded for accepting a non-Falta Envido chain."""
+    pts = 0
+    for call in envido_chain:
+        if call == Action.ENVIDO:
+            pts += 2
+        elif call == Action.REAL_ENVIDO:
+            pts += 3
+    return pts
+
+
+def _envido_decline_points(envido_chain: Sequence[Action]) -> int:
+    """Return exact points awarded to the caller if NO_QUIERO_ENVIDO is chosen."""
+    if len(envido_chain) <= 1:
+        return 1
+    pts = _envido_accept_points(envido_chain[:-1])
+    return pts if pts > 0 else 1
+
+
+def _format_falta_envido_stake(my_score: int, opp_score: int, target_score: int) -> str:
+    """Format the exact accepted FALTA_ENVIDO stake from public scores."""
+    malas_threshold = target_score // 2
+    if my_score < malas_threshold and opp_score < malas_threshold:
+        my_pts = calculate_falta_envido_points(my_score, opp_score, target_score, winner=0)
+        opp_pts = calculate_falta_envido_points(my_score, opp_score, target_score, winner=1)
+        return (
+            f"both in malas (< {malas_threshold}) -> winner wins the match immediately "
+            f"(You +{my_pts} / Opp +{opp_pts} pts)"
+        )
+    pts = calculate_falta_envido_points(my_score, opp_score, target_score, winner=0)
+    return f"buenas (>= {malas_threshold}) -> {pts} pts"
 
 
 def _format_hand_summary(summary: HandSummary, viewer: int) -> str:
@@ -172,9 +208,10 @@ class PromptBuilder:
         if match_context is not None:
             my_score = match_context.match_score_p0 if player == 0 else match_context.match_score_p1
             opp_score = match_context.match_score_p1 if player == 0 else match_context.match_score_p0
+            target_score = match_context.target_score
             lines.append(
                 f"Match: Hand #{match_context.hand_number} | "
-                f"Score: You {my_score} - Opponent {opp_score} (target: {match_context.target_score})"
+                f"Score: You {my_score} - Opponent {opp_score} (target: {target_score})"
             )
             if match_context.history and self.max_history > 0:
                 recent = match_context.history[-self.max_history :]
@@ -184,8 +221,9 @@ class PromptBuilder:
         else:
             my_score = state.score_p0 if player == 0 else state.score_p1
             opp_score = state.score_p1 if player == 0 else state.score_p0
+            target_score = state.max_score
             lines.append(
-                f"Score (this hand): You {my_score} - Opponent {opp_score} (max_score: {state.max_score})"
+                f"Score (this hand): You {my_score} - Opponent {opp_score} (max_score: {target_score})"
             )
 
         # 2. Player's private cards (no precomputed Envido!)
@@ -228,7 +266,27 @@ class PromptBuilder:
         lines.append("")
         if state.pending_envido_response:
             chain_str = " -> ".join(a.name for a in state.envido_chain)
+            falta_stake = _format_falta_envido_stake(my_score, opp_score, target_score)
+            decline_pts = _envido_decline_points(state.envido_chain)
+            pt_word = "pt" if decline_pts == 1 else "pts"
             lines.append(f"Envido: PENDING ENVIDO RESPONSE (chain: {chain_str})")
+            if Action.FALTA_ENVIDO in state.envido_chain:
+                lines.append(
+                    f"  - If accepted (QUIERO_ENVIDO): plays for FALTA_ENVIDO stake ({falta_stake})."
+                )
+                lines.append(
+                    f"  - If declined (NO_QUIERO_ENVIDO): concedes ONLY {decline_pts} {pt_word} "
+                    f"to opponent (NOT the Falta stake)."
+                )
+            else:
+                accept_pts = _envido_accept_points(state.envido_chain)
+                lines.append(
+                    f"  - If accepted (QUIERO_ENVIDO): {accept_pts} pts | "
+                    f"If declined (NO_QUIERO_ENVIDO): concedes {decline_pts} {pt_word} to opponent."
+                )
+                lines.append(
+                    f"  - Current FALTA_ENVIDO accepted stake (if raised): {falta_stake}."
+                )
         elif state.envido_resolved:
             if state.envido_chain:
                 chain_str = " -> ".join(a.name for a in state.envido_chain)
@@ -236,7 +294,9 @@ class PromptBuilder:
             else:
                 lines.append("Envido: Closed / not called")
         else:
+            falta_stake = _format_falta_envido_stake(my_score, opp_score, target_score)
             lines.append("Envido: Open (available in Trick 1)")
+            lines.append(f"  - Current FALTA_ENVIDO accepted stake: {falta_stake}.")
 
         level_desc = _TRUCO_LEVEL_NAMES.get(state.truco_level, f"Level {state.truco_level}")
         if state.pending_truco_response:
