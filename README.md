@@ -33,6 +33,28 @@ uv run python scripts/run_match_showdown.py --agent0 models/mccfr_plus_1000M.bin
 
 ---
 
+## LLM Agents & Tournaments
+
+Run full-visibility, mirrored 1v1 or round-robin LLM tournaments with live JSONL tracing, budget caps, and safe `STOP` / resume support:
+
+```bash
+uv run python scripts/run_llm_tournament.py \
+  --agents ocgo-beam-contributor ocgo-subq-savant-1.4-free \
+  --matches-per-pair 4 \
+  --target-score 15 \
+  --workers 2 \
+  --output-dir logs/ocgo_1v1_15pt
+```
+
+- **Agent Presets**: [`configs/llm_agents.yaml`](configs/llm_agents.yaml)
+- **Tournament CLI**: [`scripts/run_llm_tournament.py`](scripts/run_llm_tournament.py)
+- **Operator & Provider Guide**: [`docs/llm-tournaments.md`](docs/llm-tournaments.md)
+- **Experiment Reports**:
+  - [50X Triangular 15-Point Benchmark (2026-12-13)](docs/experiments/2026-12-13-50x-triangular-15pt.md)
+  - [OpenCode Go 1v1 Validation Audit (2026-12-14)](docs/experiments/2026-12-14-ocgo-validation-1v1.md)
+
+---
+
 ## Interactive WebSocket Server & Retro Console UI
 
 Run the FastAPI real-time gameplay server with retro web console UI:
@@ -73,4 +95,7 @@ cargo test --manifest-path crates/truco_engine/Cargo.toml
 
 # Run Python match & invariant tests
 uv run pytest tests/test_match_engine.py tests/test_ticket_9_invariants.py tests/test_server.py
+
+# Run LLM agent, preset, and tournament harness tests
+uv run pytest tests/test_opencode_go_presets.py tests/test_50x_presets.py tests/test_eval_arena.py tests/test_equity_lazy_load.py tests/test_llm_*.py tests/test_match_tournament.py
 ```
