@@ -22,6 +22,7 @@ from truco_bot.agents.llm.providers import (
 def _sample_request(
     *,
     model: str = "gpt-4o-mini",
+    temperature: float | None = 0.2,
     json_mode: bool = True,
     reasoning_effort: str | None = None,
 ) -> LLMRequest:
@@ -31,7 +32,7 @@ def _sample_request(
             LLMMessage(role="system", content="You play Truco."),
             LLMMessage(role="user", content="Your turn."),
         ),
-        temperature=0.2,
+        temperature=temperature,
         max_tokens=256,
         timeout_s=15.0,
         json_mode=json_mode,
@@ -79,6 +80,8 @@ class TestOpenAICompatAdapter:
         assert captured["method"] == "POST"
         assert captured["url"] == "https://api.openai.com/v1/chat/completions"
         assert captured["headers"]["authorization"] == "Bearer sk-test-key"
+        assert captured["headers"]["user-agent"] == "truco-bot/1.0"
+        assert "x-opencode-session" not in captured["headers"]
         assert captured["body"] == {
             "model": "gpt-4o-mini",
             "messages": [
@@ -349,6 +352,164 @@ class TestOpenAICompatAdapter:
         finally:
             adapter.close()
 
+    def test_omits_temperature_when_none(self) -> None:
+        captured: dict[str, Any] = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            captured["body"] = json.loads(request.content.decode("utf-8"))
+            return httpx.Response(
+                200,
+                json={"choices": [{"message": {"role": "assistant", "content": "ok"}}]},
+            )
+
+        adapter = OpenAICompatAdapter(transport=httpx.MockTransport(handler))
+        try:
+            adapter.complete(_sample_request(model="subq-savant-1.4-free", temperature=None))
+        finally:
+            adapter.close()
+
+        assert "temperature" not in captured["body"]
+
+    def test_extra_headers_override_user_agent_case_insensitively(self) -> None:
+        captured: dict[str, Any] = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            captured["headers"] = dict(request.headers)
+            return httpx.Response(
+                200,
+                json={"choices": [{"message": {"role": "assistant", "content": "ok"}}]},
+            )
+
+        adapter = OpenAICompatAdapter(
+            base_url="https://api.example.com/v1",
+            extra_headers={"User-Agent": "custom-client/2.0", "X-Custom": "value"},
+            transport=httpx.MockTransport(handler),
+        )
+        try:
+            adapter.complete(_sample_request())
+        finally:
+            adapter.close()
+
+        assert captured["headers"]["user-agent"] == "custom-client/2.0"
+        assert captured["headers"]["x-custom"] == "value"
+        assert "x-opencode-session" not in captured["headers"]
+
+    @pytest.mark.parametrize(
+        "base_url",
+        [
+            "https://opencode.ai/inference/go/openai/v1",
+            "https://opencode.ai/zen/go/v1",
+        ],
+    )
+    def test_opencode_go_sends_stable_session_header_across_calls(self, base_url: str) -> None:
+        seen_headers: list[dict[str, str]] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen_headers.append(dict(request.headers))
+            return httpx.Response(
+                200,
+                json={"choices": [{"message": {"role": "assistant", "content": "ok"}}]},
+            )
+
+        adapter = OpenAICompatAdapter(
+            base_url=base_url,
+            api_key="oc-key",
+            transport=httpx.MockTransport(handler),
+        )
+        try:
+            adapter.complete(_sample_request(model="beam-contributor"))
+            adapter.complete(_sample_request(model="beam-contributor"))
+        finally:
+            adapter.close()
+
+        assert len(seen_headers) == 2
+        s1 = seen_headers[0]["x-opencode-session"]
+        s2 = seen_headers[1]["x-opencode-session"]
+        assert s1.startswith("truco-bot-")
+        assert len(s1) == len("truco-bot-") + 32
+        assert s1 == s2
+        assert seen_headers[0]["user-agent"] == "truco-bot/1.0"
+
+    def test_opencode_go_allows_explicit_session_override_case_insensitively(self) -> None:
+        captured: dict[str, Any] = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            captured["headers"] = dict(request.headers)
+            return httpx.Response(
+                200,
+                json={"choices": [{"message": {"role": "assistant", "content": "ok"}}]},
+            )
+
+        adapter = OpenAICompatAdapter(
+            base_url="https://opencode.ai/inference/go/openai/v1",
+            extra_headers={"X-OpenCode-Session": "explicit-session-42"},
+            transport=httpx.MockTransport(handler),
+        )
+        try:
+            adapter.complete(_sample_request(model="beam-contributor"))
+        finally:
+            adapter.close()
+
+        assert captured["headers"]["x-opencode-session"] == "explicit-session-42"
+
+    @pytest.mark.parametrize(
+        ("message_extra", "expected_reasoning"),
+        [
+            (
+                {"reasoning_details": "Thinking via string reasoning_details."},
+                "Thinking via string reasoning_details.",
+            ),
+            (
+                {
+                    "reasoning_details": [
+                        {"type": "reasoning.summary", "summary": "Summary step"},
+                        {"type": "reasoning.text", "text": "Detailed step"},
+                        {"type": "reasoning.encrypted", "data": "abc"},
+                    ]
+                },
+                "Summary step\nDetailed step",
+            ),
+            (
+                {
+                    "reasoning_content": "Primary reasoning",
+                    "reasoning_details": [{"type": "reasoning.text", "text": "Fallback"}],
+                },
+                "Primary reasoning",
+            ),
+            (
+                {"reasoning_details": [{"type": "reasoning.encrypted", "data": "abc"}]},
+                None,
+            ),
+        ],
+    )
+    def test_extracts_reasoning_details_fallback(
+        self, message_extra: dict[str, Any], expected_reasoning: str | None
+    ) -> None:
+        resp = httpx.Response(
+            200,
+            json={
+                "model": "iceman-contributor-free",
+                "choices": [
+                    {
+                        "index": 0,
+                        "finish_reason": "stop",
+                        "message": {
+                            "role": "assistant",
+                            "content": '{"action": "PASO"}',
+                            **message_extra,
+                        },
+                    }
+                ],
+            },
+        )
+        adapter = OpenAICompatAdapter(transport=httpx.MockTransport(lambda _: resp))
+        try:
+            response = adapter.complete(_sample_request(model="iceman-contributor-free"))
+        finally:
+            adapter.close()
+
+        assert response.reasoning_content == expected_reasoning
+
 
 class TestAnthropicAdapter:
     def test_sends_expected_request_and_extracts_response(self) -> None:
@@ -452,6 +613,29 @@ class TestAnthropicAdapter:
         assert response.content == '{"action": "MAZO"}'
         assert response.input_tokens is None
         assert response.output_tokens is None
+
+    def test_omits_temperature_when_none(self) -> None:
+        captured: dict[str, Any] = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            captured["body"] = json.loads(request.content.decode("utf-8"))
+            return httpx.Response(
+                200,
+                json={
+                    "model": "claude-sonnet-4-20250514",
+                    "content": [{"type": "text", "text": '{"action": "MAZO"}'}],
+                },
+            )
+
+        adapter = AnthropicAdapter(api_key="ant-secret", transport=httpx.MockTransport(handler))
+        try:
+            adapter.complete(
+                _sample_request(model="claude-sonnet-4-20250514", temperature=None)
+            )
+        finally:
+            adapter.close()
+
+        assert "temperature" not in captured["body"]
 
     @pytest.mark.parametrize("status_code", [429, 500, 503])
     def test_transient_http_errors_raise_transient_provider_error(self, status_code: int) -> None:
@@ -621,6 +805,24 @@ class TestGeminiAdapter:
         assert response.input_tokens is None
         assert response.output_tokens is None
         assert response.raw_model is None
+
+    def test_omits_temperature_when_none(self) -> None:
+        captured: dict[str, Any] = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            captured["body"] = json.loads(request.content.decode("utf-8"))
+            return httpx.Response(
+                200,
+                json={"candidates": [{"content": {"parts": [{"text": "ok"}]}}]},
+            )
+
+        adapter = GeminiAdapter(api_key="gem-secret", transport=httpx.MockTransport(handler))
+        try:
+            adapter.complete(_sample_request(model="gemini-2.5-flash", temperature=None))
+        finally:
+            adapter.close()
+
+        assert "temperature" not in captured["body"]["generationConfig"]
 
     @pytest.mark.parametrize("status_code", [429, 500, 503])
     def test_transient_http_errors_raise_transient_provider_error(self, status_code: int) -> None:

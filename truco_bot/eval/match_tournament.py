@@ -55,6 +55,10 @@ PRICING_TABLE: dict[str, ModelPricing] = {
     "deepseek-ai/DeepSeek-V4.1-Flash-1017": ModelPricing(0.076, 0.0015, 0.285),
     "zai-org/GLM-5.3-Flash": ModelPricing(0.08, 0.016, 0.27),
     "zai-org/GLM-5.3": ModelPricing(0.18, 0.162, 1.62),
+    "beam-contributor": ModelPricing(0.0, 0.0, 0.0),
+    "muse-ember-1.1-free": ModelPricing(0.0, 0.0, 0.0),
+    "subq-savant-1.4-free": ModelPricing(0.0, 0.0, 0.0),
+    "iceman-contributor-free": ModelPricing(0.0, 0.0, 0.0),
 }
 
 

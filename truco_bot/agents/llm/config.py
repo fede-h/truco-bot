@@ -11,13 +11,14 @@ class LLMAgentConfig:
     model: str
     api_key_env: str | None = None
     base_url: str | None = None
-    temperature: float = 0.2
+    temperature: float | None = 0.2
     max_tokens: int = DEFAULT_MAX_TOKENS
     timeout_s: float = 30.0
     max_retries: int = 2
     max_calls: int | None = None
     reasoning_effort: str | None = None
     downgrade_reasoning_on_truncation: bool = True
+    extra_headers: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
